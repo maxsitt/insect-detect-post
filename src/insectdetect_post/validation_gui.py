@@ -40,6 +40,7 @@ import polars as pl
 import qt_themes
 from PySide6.QtCharts import QBarCategoryAxis, QBarSet, QChart, QChartView, QPercentBarSeries, QValueAxis
 from PySide6.QtCore import (
+    QEvent,
     QItemSelectionModel,
     QModelIndex,
     QObject,
@@ -58,6 +59,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QFont,
+    QHelpEvent,
     QIcon,
     QKeySequence,
     QMouseEvent,
@@ -105,6 +107,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextBrowser,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -219,7 +222,6 @@ from insectdetect_post.validation_session import (
     delete_session,
     derive_verdict,
     has_qualifier,
-    join_links,
     morphospecies_label,
     morphospecies_name,
     normalize_morphospecies,
@@ -273,6 +275,7 @@ from insectdetect_post.validation_widgets import (
     VERDICT_LABELS,
     CropGridModel,
     CropGridView,
+    ElidedLabel,
     GridZoom,
     RowStatus,
     SingleImageView,
@@ -344,14 +347,19 @@ _SEX_LABELS = {"female": "♀ female", "male": "♂ male"}
 _AGREE_TOOLTIP = "The model prediction is correct down to its classification rank"
 _BLIND_AGREE_TOOLTIP = ("Not available in blind sessions: it would adopt the model prediction instead of your "
                         "determination")
-_LINK_BTN_TOOLTIP = ("This track continues an earlier track of the same individual (lost track, new ID); "
-                     "choose the track next to it")
-# 'Same individual' button with several tracks selected (see ValidationPage._batch_link_state())
-_LINK_BTN_BATCH_TOOLTIPS = {
-    "link": (f"Link the selected tracks in time order as one individual; asks first if tracks are more than "
-             f"{VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart"),
-    "unlink": "Remove the links of the selected tracks",
-    "none": "No two selected tracks of the same device/session can be linked (false positives cannot)",
+_LINK_BTN_TOOLTIP = ("This track continues an earlier track of the same individual that the tracker lost and gave a "
+                     "new ID. L links the nearest earlier track of your queue, pressing it again removes the track "
+                     "from its individual.")
+_LINK_NO_CANDIDATE_TOOLTIP = (f"Disabled · no earlier track of your queue ended up to "
+                              f"{VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s before this one or overlaps it by up to "
+                              f"{VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s - select tracks and press L to link them")
+# 'Same individual' button (text next to it and tooltip) with several tracks selected
+_LINK_BATCH_TEXTS = {
+    "link": ("link all selected tracks", "Link the selected tracks in time order as one individual"),
+    "unlink": ("remove all selected tracks from their individual(s)",
+               "Remove the selected tracks from their individuals; the tracks before and after them stay linked"),
+    "none": ("nothing to link", ("Disabled · links need two selected tracks of the same device and session "
+                                 "(false positives don't count)")),
 }
 
 # Verdict panel: more children of a parent than this are offered by type-ahead only, not as a dropdown list
@@ -374,8 +382,9 @@ _FILTER_TOOLTIPS = {
     "indeterminate": "Partially confirmed, indeterminate or not assessable tracks",
     "uncertain": "Tracks whose determination is marked as uncertain (inc.), whatever their verdict",
     "linked": "Tracks linked to another track as the same individual",
-    "link_candidates": (f"Tracks with another track up to {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s before or after "
-                        "them - potentially the same individual"),
+    "link_candidates": (f"Tracks that could be linked to another track (up to "
+                        f"{VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlapping by up to "
+                        f"{VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s)"),
     "multiple": "Tracks flagged as showing more than one individual",
     "tagged": "Tracks with at least one tag; search a tag to find its tracks",
     "notes": "Tracks with notes; search a word to find a note",
@@ -472,7 +481,7 @@ The weighted probability is the mean probability, lowered when only some of the 
 <i>1st choice in n / m crops</i> says how often it was the model&rsquo;s best guess (top-1). The candidates below
 list the alternatives. Click a crop to show its own prediction at the bottom, double-click it for single view.
 <i>Compare with similar tracks</i> shows one crop of each related track, including the same linked individual,
-earlier tracks that could be linked, and tracks with the same prediction.</li>
+earlier tracks that could be linked, and tracks of your queue with the same prediction.</li>
 <li><b>Right: your verdict</b> - quick verdicts, the determination per rank, qualifiers, flags, tags and notes.</li>
 <li><b>Top:</b> progress, <i>Statistics</i>, <i>Export validated CSV</i>, this help and <i>Back to setup</i>.</li>
 </ul>
@@ -516,7 +525,8 @@ tracks (genus is kept, species stays <i>indet.</i>).</td></tr>
 <td>An arthropod, but no rank can be determined. Press again to take it back.</td></tr>
 <tr><td><b>Reset (Ctrl+R)</b></td>
 <td>Discard everything recorded for the track - verdict, determination, qualifiers, links, flags, tags and
-notes - and start again from the prediction.</td></tr>
+notes - and start again from the prediction. The track leaves its individual while the tracks before and
+after it stay linked.</td></tr>
 </table>
 
 <h3>Qualifiers and flags</h3>
@@ -534,14 +544,16 @@ not visible at all, set it to <i>indet.</i> with its <b>?</b> instead.</td></tr>
 after and set <i>agg.</i> (written &ldquo;<i>Bombus lucorum</i> agg.&rdquo;). Only with a species entered; the
 species is then not compared with the model, the ranks above it are.</td></tr>
 <tr><td><b>Same individual (L)</b></td>
-<td>The track continues an earlier track of the same individual that the tracker lost and gave a new ID. Tick the
-earlier tracks in the <i>Same individual as</i> dropdown (<b>L</b> links the nearest one). Linked tracks share
-an <i>individual_id</i> in the export, their determinations are not copied. Tracks marked as <i>Not an
-arthropod</i> (false positive) cannot be linked. In chronological order, tracks that could be linked to the shown
-track are highlighted in blue: up to {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart from it, or overlapping it by
-up to {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s. The tracks of its individual are highlighted in a lighter blue
-once linked. To link tracks further apart, select them and press <b>L</b>
-(see <i>Batch</i> below).</td></tr>
+<td>The track continues an earlier track of the same individual that the tracker lost and gave a new ID.
+<b>L</b> links it to the nearest earlier track of your queue that ended up to
+{VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s before it or overlaps it by up to {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s.
+The button is filled while the track belongs to an individual, and <b>L</b> then removes it from the individual:
+the tracks before and after it stay linked. To link several tracks at once or tracks further apart, select them
+and press <b>L</b> (see <i>Batch</i> below). Linked tracks share an <i>individual_id</i> in the export, their
+determinations are not copied automatically: <i>Apply determination</i> below <i>Same individual</i> writes taxon,
+qualifier and sex of the shown track to the other tracks of its individual. Tracks marked as <i>Not an arthropod</i>
+(false positive) cannot be linked. In chronological order, tracks that could be linked to the shown track are
+highlighted in blue, the tracks of its individual in a lighter blue.</td></tr>
 <tr><td><b>Multiple individuals (M)</b></td>
 <td>More than one arthropod. <i>In crops</i>: several individuals inside the single crops; <i>in track</i>:
 one individual per crop, but the crops of the track show different taxa (a tracking error). <i>Same taxon in
@@ -577,7 +589,8 @@ The verdict, flag and tag buttons then apply to each of them - <i>Agree</i> conf
 <i>Copy determination to selection</i> copies the shown track&rsquo;s determination to the others instead.
 Select tracks and press <b>L</b> to link them in time order as one individual. If tracks are more than
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlap by more than {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s,
-you are asked whether to link all of them or only those within this window.</li>
+you are asked whether to link all of them or only those within this window. Once they are one individual,
+<b>L</b> removes the selected tracks from their individuals.</li>
 <li><b>Auto-advance</b>: jump to the next track right after a one-click verdict.</li>
 </ul>
 
@@ -612,7 +625,7 @@ keys stay inside the current track: they move between its crops.</p>
 <tr><td><b>D</b></td><td>Apply the leftmost <i>Recent</i> determination</td></tr>
 <tr><td><b>F</b> / <b>U</b></td><td>Toggle not an arthropod / not determinable</td></tr>
 <tr><td><b>I</b> / <b>G</b></td><td>Toggle uncertain (inc.) / aggregate (agg.)</td></tr>
-<tr><td><b>L</b></td><td>Link to the nearest earlier track (again: clear the links)</td></tr>
+<tr><td><b>L</b></td><td>Link to the nearest earlier track (on a linked track: remove it from its individual)</td></tr>
 <tr><td><b>M</b> / <b>Q</b></td><td>Toggle multiple individuals / low image quality</td></tr>
 <tr><td><b>Alt+1 - {_TAG_SHORTCUTS}</b></td><td>Toggle the first {_TAG_SHORTCUTS} tags</td></tr>
 <tr><td><b>Ctrl+R</b></td><td>Discard everything recorded for the track and start again from the prediction</td></tr>
@@ -2441,6 +2454,8 @@ class VerdictPanel(QWidget):
         custom_taxon_added(str, object): '(rank, lineage)' typed as free text.
         batch_action(str, object): A one-click action for the selected tracks.
         apply_to_selection_requested(): 'Copy determination to selection' was pressed.
+        apply_to_linked_requested(): 'Apply determination' (to the linked tracks) was pressed.
+        link_requested(): 'Same individual' was pressed for the shown track alone.
         notes_changed(str): The notes text after a keystroke.
         tag_added(str): A new tag entered with the '+' chip.
         tag_moved(str, int): '(tag, index)' to move the tag to in the tag list.
@@ -2459,6 +2474,8 @@ class VerdictPanel(QWidget):
     custom_taxon_added = Signal(str, object)
     batch_action = Signal(str, object)
     apply_to_selection_requested = Signal()
+    link_requested = Signal()
+    apply_to_linked_requested = Signal()
     jump_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -2477,7 +2494,8 @@ class VerdictPanel(QWidget):
         self._full_models: dict[str, QStringListModel] = {}
         self._link_candidates: list[dict[str, Any]] = []  # earlier tracks offered for 'same individual'
         self._link_group: list[dict[str, Any]] = []  # all tracks of the individual (incl. this one)
-        self._syncing_links = False  # filling the link combo, not an edit
+        self._member_tooltips: dict[str, str] = {}  # member track ID -> its tooltip in the member list
+        self._hovered_member = ""  # member under the mouse in the member list
         self._link_order_hint = False  # list not in chronological order
         self._recent: list[Lineage] = []
         self._chip_lineages: list[Lineage] = []  # lineages of the shown recent chips, left to right
@@ -2485,7 +2503,7 @@ class VerdictPanel(QWidget):
         self._morphospecies_names: Callable[[str], list[str]] = lambda _genus: []  # morphospecies of a genus
         self._prefill_note = ""  # where the shown track's entry was pre-filled from, see set_prefill_note()
         self._batch_counts = (0, 0)
-        self._batch_link: tuple[bool, bool, str] | None = None  # link button for a selection, see set_batch_link()
+        self._batch_link: tuple[bool, str] | None = None  # link button for a selection, see set_batch_link()
         self._create_ui()
 
     def _create_ui(self) -> None:
@@ -2640,32 +2658,45 @@ class VerdictPanel(QWidget):
         layout.addSpacing(_SECTION_GAP)
 
 
-        # Flags: each button labels the dropdown next to it
+        # Flags: each button labels the dropdown or text next to it
+        # All track-linking rows sit in a tinted box
+        self.link_box = QFrame()
+        self.link_box.setObjectName("linkBox")
+        link_rows = QGridLayout(self.link_box)
+        margin = 4  # inside the box
+        link_rows.setContentsMargins(margin, margin, margin, margin)
+        inset = margin + 1  # margin plus the 1 px border
         flags = QGridLayout()
-        flags.setHorizontalSpacing(6)
-        flags.setVerticalSpacing(4)
-        flags.setColumnStretch(1, 1)
+        flags.setContentsMargins(inset, 0, inset, 0)
+        for grid in (link_rows, flags):
+            grid.setHorizontalSpacing(6)
+            grid.setVerticalSpacing(4)
+            grid.setColumnStretch(1, 1)
         self.link_btn = toggle_button("Same individual  (L)", _LINK_BTN_TOOLTIP, COLOR_FLAG_SAME_INDIVIDUAL)
         self.link_btn.toggled.connect(self._on_link_toggled)
-        self._apply_link_style()  # adds the tint of a first track
-        self.link_combo = MultiComboParameter[str]()
-        self.link_combo.setToolTip(f"Earlier tracks that ended at most {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s "
-                                   f"before this one started, or overlap it by at most "
-                                   f"{VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s; tick every one that shows "
-                                   "the same individual")
-        self.link_combo.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.link_combo.combo.setMinimumContentsLength(10)
-        self.link_combo.value_changed.connect(self._on_link_values)
-        flags.addWidget(self.link_btn, 0, 0)
-        flags.addWidget(self.link_combo, 0, 1)
+        self._apply_link_style()
+        # What L does on the shown track or the selection (see _render_links()), cut off in a narrow panel
+        self.link_text = ElidedLabel()
+        self.link_text.setFont(small_font)
+        link_rows.addWidget(self.link_btn, 0, 0)
+        link_rows.addWidget(self.link_text, 0, 1)
+        # The individual's actions in the button column, the member list below them over the full width
+        self.apply_linked_btn = QPushButton("Apply determination")
+        self.apply_linked_btn.setStyleSheet(_FLAG_BTN_STYLE)
+        self.apply_linked_btn.setFont(small_font)
+        self.apply_linked_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.apply_linked_btn.clicked.connect(self.apply_to_linked_requested.emit)
+        link_rows.addWidget(self.apply_linked_btn, 1, 0)
         self.individual_row = _ChipRow(self.fontMetrics().lineSpacing())
         self.individual_label = QLabel("")
         self.individual_label.setTextFormat(Qt.TextFormat.RichText)
         self.individual_label.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.individual_label.linkActivated.connect(lambda href: self.jump_requested.emit(str(href)))
+        self.individual_label.linkHovered.connect(self._on_member_hovered)
+        self.individual_label.installEventFilter(self)
         self.individual_row.add_widget(self.individual_label)
-        flags.addWidget(QLabel("Individual:"), 1, 0)
-        flags.addWidget(self.individual_row, 1, 1)
+        self.individual_row.viewport().setStyleSheet("background: transparent;")
+        link_rows.addWidget(self.individual_row, 2, 0, 1, 2)
         self.multiple_btn = toggle_button("Multiple individuals  (M)",
                                           "More than one individual in the crop or track; choose the type next to it",
                                           COLOR_FLAG_MULTIPLE_INDIVIDUALS)
@@ -2675,8 +2706,8 @@ class VerdictPanel(QWidget):
             self.multiple_type.addItem(MULTIPLE_INDIVIDUALS_LABELS.get(kind, kind), kind)
         self.multiple_type.currentIndexChanged.connect(self._on_multiple_type_changed)
         self.multiple_type.setEnabled(False)
-        flags.addWidget(self.multiple_btn, 2, 0)
-        flags.addWidget(self.multiple_type, 2, 1)
+        flags.addWidget(self.multiple_btn, 0, 0)
+        flags.addWidget(self.multiple_type, 0, 1)
         self.quality_btn = toggle_button(
             "Low image quality  (Q)", "Blurry, too small, partially visible or occluded (choose the reason next to "
             "it); left out of the accuracy statistics by default",
@@ -2687,11 +2718,18 @@ class VerdictPanel(QWidget):
             self.quality_reason.addItem(_IMAGE_QUALITY_REASON_LABELS.get(reason, reason), reason)
         self.quality_reason.currentIndexChanged.connect(self._on_quality_reason_changed)
         self.quality_reason.setEnabled(False)
-        flags.addWidget(self.quality_btn, 3, 0)
-        flags.addWidget(self.quality_reason, 3, 1)
+        flags.addWidget(self.quality_btn, 1, 0)
+        flags.addWidget(self.quality_reason, 1, 1)
         for combo in (self.quality_reason, self.multiple_type):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             combo.setMinimumContentsLength(8)
+        self.apply_linked_btn.setText(_apply_linked_label(99))
+        width = max(btn.sizeHint().width()
+                    for btn in (self.link_btn, self.apply_linked_btn, self.multiple_btn, self.quality_btn))
+        self.apply_linked_btn.setText(_apply_linked_label(0))
+        for grid in (link_rows, flags):
+            grid.setColumnMinimumWidth(0, width)
+        layout.addWidget(self.link_box)
         layout.addLayout(flags)
         layout.addSpacing(_SECTION_GAP)
 
@@ -2723,8 +2761,8 @@ class VerdictPanel(QWidget):
 
         # Reset button
         self.reset_btn = QPushButton("Reset  (Ctrl+R)")
-        self.reset_btn.setToolTip("Discard everything recorded for this track (with a selection: for all selected "
-                                  "tracks) and start again")
+        self.reset_btn.setToolTip("Discard everything recorded for this track, including its links (with "
+                                  "a selection: for all selected tracks), and start again")
         self.reset_btn.setStyleSheet(_FLAG_BTN_STYLE)
         self.reset_btn.setFont(small_font)
         self.reset_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -2804,9 +2842,7 @@ class VerdictPanel(QWidget):
                 f"<b>{count} tracks selected.</b> Verdicts and flags apply to all of them. Use the button "
                 "below to also copy your determination:"
             )
-            self.batch_label.setToolTip(("" if self._blind else "Agree confirms each track's own prediction; ")
-                                        + ("Entries" if self._blind else "entries")
-                                        + " in 'Same individual as' stay with the shown track")
+            self.batch_label.setToolTip("" if self._blind else "Agree confirms each track's own prediction")
         else:
             self.batch_label.setText(f"<span style='color:{active_theme().subtext0.name()}'>Single track - "
                                      "Ctrl/Shift-click in the list to select several.</span>")
@@ -2949,11 +2985,12 @@ class VerdictPanel(QWidget):
         base.qualifier = allowed_qualifier(base.qualifier, determined[-1] if determined else None)
         return base
 
-    def set_batch_link(self, state: tuple[bool, bool, str] | None) -> None:
+    def set_batch_link(self, state: tuple[bool, str] | None) -> None:
         """Let the 'Same individual' button act on the selection.
 
         Args:
-            state: '(enabled, checked, tooltip)' of the button for the selected tracks, None for the shown track only.
+            state: '(checked, kind)' of the button for the selected tracks (kind: a _LINK_BATCH_TEXTS key, 'none'
+                disables it), None for the shown track only.
         """
         self._batch_link = state
         self._render_links()
@@ -2963,10 +3000,12 @@ class VerdictPanel(QWidget):
         """Set the 'same individual' context of the shown track (before load() and after changes).
 
         Args:
-            candidates: Earlier tracks to link (ValidationRun.previous_tracks() rows plus 'human').
+            candidates: Earlier tracks of the queue to link, nearest first (ValidationRun.previous_tracks() rows plus
+                'human').
             group: Tracks of the individual in time order, dicts with 'track_id', 'is_current',
-                'in_queue', 'human', 'start_time', 'end_time', 'warning' (false positive), 'note' and
-                'gap_s' (ValidationRun.link_gap() before the shown track, None for later tracks).
+                'in_queue', 'human', 'determined' (for the tooltip), 'pred' (None when blind), 'start_time',
+                'end_time', 'warning' (false positive), 'note' and 'gap_s' (ValidationRun.link_gap() before the shown
+                track, None for later tracks).
             order_hint: Show the hint that the list is not chronological.
         """
         self._link_candidates = list(candidates)
@@ -3021,7 +3060,7 @@ class VerdictPanel(QWidget):
         self.quality_btn.toggle()
 
     def toggle_link(self) -> None:
-        """Toggle 'Same individual' if the track can be linked (shortcut)."""
+        """Press 'Same individual' if it is enabled (shortcut)."""
         if self.link_btn.isEnabled():
             self.link_btn.toggle()
 
@@ -3366,116 +3405,126 @@ class VerdictPanel(QWidget):
         return None
 
     def _render_links(self) -> None:
-        """Rebuild the 'same individual' dropdown, summary line and button."""
-        links, link_ok = parse_links(self._verdict.same_individual_as), self._link_allowed()
-        entries: list[tuple[str, str]] = []  # (label, track ID) of the linkable earlier tracks
-        for cand in self._link_candidates:
-            tid = str(cand["track_id"])
-            label = f"ID {tid} · {_fmt_gap(cand['gap_s'])}"
-            if not self._blind and cand.get("pred"):
-                label += f" · {cand['pred']}"
-            entries.append((label, tid))
-        shown = [tid for _label, tid in entries]
-        gaps = {str(m["track_id"]): m["gap_s"] for m in self._link_group if m.get("gap_s") is not None}
-        for tid in links:
-            if tid not in shown:  # stored link outside the candidate window, e.g. from a batch link
-                entries.append((f"ID {tid} · {_fmt_gap(gaps[tid])}" if tid in gaps else f"ID {tid} · linked", tid))
-                shown.append(tid)
-        later = [str(m["track_id"]) for m in self._link_group
-                 if not m.get("is_current") and str(m["track_id"]) not in links]
-        is_first = link_ok and not links and bool(later)
-
-        def summary(values: tuple[Any, ...]) -> str:
-            if values:
-                return f"{LINK_GLYPH_NEXT} " + ", ".join(f"ID {value}" for value in values)
-            if is_first:
-                return "starts the individual · continued by " + ", ".join(f"ID {tid}" for tid in later)
-            if entries:
-                return f"{len(entries)} earlier track{'s' if len(entries) > 1 else ''} · none linked"
-            return f"no earlier track within {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s"
-
-        self._syncing_links = True  # not an edit
-        try:
-            self.link_combo.set_items(entries)
-            # Shown instead of the checked labels, also when nothing is checked (no placeholder is set)
-            self.link_combo.combo.set_formatter(lambda items, _max: summary(tuple(item.data() for item in items)))
-            self.link_combo.set_value(tuple(tid for tid in shown if tid in links))
-        finally:
-            self._syncing_links = False
-        self.link_combo.setEnabled(link_ok and bool(entries))
+        """Rebuild the 'Same individual' button, the text of what L does and the member list."""
+        link_ok = self._link_allowed()
+        others = [m for m in self._link_group if not m.get("is_current")] if link_ok else []
+        nearest = self._link_candidates[0] if self._link_candidates else None
         self.link_btn.blockSignals(True)  # a shown state, not an edit
         if self._batch_link is not None:
-            enabled, checked, tooltip = self._batch_link
+            checked, kind = self._batch_link
+            text, tooltip = _LINK_BATCH_TEXTS[kind]
             self.link_btn.setChecked(checked)
-            self.link_btn.setEnabled(enabled)
-            self.link_btn.setToolTip(tooltip)
+            self.link_btn.setEnabled(kind != "none")
         else:
-            self.link_btn.setChecked(bool(links) and link_ok)
-            self.link_btn.setEnabled(link_ok and bool(entries))
-            self.link_btn.setToolTip(
-                "This track starts an individual continued by " + ", ".join(f"ID {tid}" for tid in later)
-                + (" · tick an earlier track to link it further back" if entries else "")
-                if is_first else _LINK_BTN_TOOLTIP)
+            # The button shows membership: pressed on a member, L removes the track from its individual
+            self.link_btn.setChecked(bool(others))
+            self.link_btn.setEnabled(link_ok and (bool(others) or nearest is not None))
+            tooltip = _LINK_BTN_TOOLTIP
+            if not link_ok:
+                text, tooltip = "false positives cannot be linked", "Disabled · a false positive cannot be linked"
+            elif others:
+                text = "remove from the individual"
+            elif nearest is not None:
+                text = f"link to ID {nearest['track_id']} · {_fmt_gap(nearest['gap_s'])}"
+            else:
+                text = f"no earlier track within {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s"
+                tooltip = _LINK_NO_CANDIDATE_TOOLTIP
         self.link_btn.blockSignals(False)
-        tinted = is_first and self._batch_link is None
-        if self.link_btn.property("chainFirst") != tinted:
-            self.link_btn.setProperty("chainFirst", tinted)
-            self.link_btn.style().unpolish(self.link_btn)
-            self.link_btn.style().polish(self.link_btn)
-        others = [m for m in self._link_group if not m.get("is_current")]
-        if not others or not link_ok:
-            self.individual_label.setText(f"<span style='color:{active_theme().subtext0.name()}'>-</span>")
-            self.individual_label.setToolTip("")
+        self.link_btn.setToolTip(tooltip)
+        self.link_text.set_full_text(text, active_theme().subtext0.name())  # '…' in a narrow panel
+        self._render_members(others, link_ok)
+        self._render_apply_linked(others)
+
+    def _render_members(self, others: list[dict[str, Any]], link_ok: bool) -> None:
+        """Rebuild the member list of the individual ('others': its other tracks), each ID with a tooltip."""
+        muted = active_theme().subtext0.name()
+        self._member_tooltips = {}
+        if not others:
+            text = "not linked · select multiple tracks in the list to link them together" if link_ok else "-"
+            self.individual_label.setText(f"<span style='color:{muted}'>{text}</span>")
+            return
+        parts = []
+        for m in self._link_group:
+            tid = str(m["track_id"])
+            if m.get("is_current"):
+                parts.append(f"<b>[ID {tid}]</b>")
+            else:
+                color = COLOR_FLAG_SAME_INDIVIDUAL if m.get("in_queue") else muted
+                parts.append(f"<a href='{tid}' style='color:{color}'>ID {tid}</a>")
+                tip = f"ID {tid} · " + (m["warning"] or _member_taxon(m.get("determined"), m.get("pred")))
+                if m.get("note"):
+                    tip += f" ({m['note']})"
+                if not m.get("in_queue"):
+                    tip += " · not in your queue"
+                self._member_tooltips[tid] = tip
+            if m.get("warning"):
+                parts[-1] += f" <span style='color:{COLOR_VERDICT['corrected']}'>⚠ {m['warning']}</span>"
+            elif m.get("note"):
+                parts[-1] += f" <span style='color:{muted}'>({m['note']})</span>"
+        first = next((m for m in self._link_group if m.get("start_time")), None)
+        last = next((m for m in reversed(self._link_group) if m.get("end_time")), None)
+        span = (f" · {_fmt_time(first['start_time'])[11:]}–{_fmt_time(last['end_time'])[11:]}"
+                if first and last else "")
+        text = " → ".join(parts) + f" · {len(self._link_group)} tracks{span}"
+        notes = []
+        if any(not m.get("in_queue") for m in others):
+            notes.append("grayed IDs are not in your queue - their crops are shown in the comparison strip")
+        if self._link_order_hint:
+            notes.append("sort chronologically to step through neighboring tracks")
+        if notes:
+            text += f" · <span style='color:{muted}'>{'; '.join(notes)}</span>"
+        self.individual_label.setText(text)
+
+    def _on_member_hovered(self, href: str) -> None:
+        """Remember the member ID under the mouse in the member list (empty when leaving it)."""
+        self._hovered_member = href
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Show the hovered member's determination as the tooltip of the member list."""
+        if watched is self.individual_label and event.type() == QEvent.Type.ToolTip:
+            text = self._member_tooltips.get(self._hovered_member)
+            if text:
+                QToolTip.showText(cast(QHelpEvent, event).globalPos(), text, self.individual_label)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().eventFilter(watched, event)
+
+    def _render_apply_linked(self, others: list[dict[str, Any]]) -> None:
+        """Enable 'Apply determination' for the other tracks of the individual in the queue ('others')."""
+        targets = sum(1 for m in others if m.get("in_queue"))
+        determined = self._verdict.validated or bool(self._verdict.determinate_ranks())
+        self.apply_linked_btn.setEnabled(bool(targets) and determined)
+        self.apply_linked_btn.setText(_apply_linked_label(targets))
+        if not targets:
+            # Grayed IDs in the member list: the individual has tracks, but none in the queue
+            tip = "Disabled · no linked tracks in your queue" if others else "Disabled · no linked tracks"
+        elif not determined:
+            tip = "Disabled · no determination yet"
         else:
-            parts = []
-            for m in self._link_group:
-                tid = str(m["track_id"])
-                if m.get("is_current"):
-                    parts.append(f"<b>[ID {tid}]</b>")
-                elif m.get("in_queue"):
-                    parts.append(f"<a href='{tid}' style='color:{COLOR_FLAG_SAME_INDIVIDUAL}'>ID {tid}</a>")
-                else:
-                    parts.append(f"<span style='color:{active_theme().subtext0.name()}'>ID {tid}</span>")
-                if m.get("warning"):
-                    parts[-1] += f" <span style='color:{COLOR_VERDICT['corrected']}'>⚠ {m['warning']}</span>"
-                elif m.get("note"):
-                    parts[-1] += f" <span style='color:{active_theme().subtext0.name()}'>({m['note']})</span>"
-            first = next((m for m in self._link_group if m.get("start_time")), None)
-            last = next((m for m in reversed(self._link_group) if m.get("end_time")), None)
-            span = (f" · {_fmt_time(first['start_time'])[11:]}–{_fmt_time(last['end_time'])[11:]}"
-                    if first and last else "")
-            text = " → ".join(parts) + f" · {len(self._link_group)} tracks{span}"
-            notes = []
-            if any(not m.get("in_queue") and not m.get("is_current") for m in self._link_group):
-                notes.append("grayed IDs are not in your queue - their crops are shown in the comparison strip")
-            if self._link_order_hint:
-                notes.append("sort chronologically to step through neighboring tracks")
-            if notes:
-                text += f" · <span style='color:{active_theme().subtext0.name()}'>{'; '.join(notes)}</span>"
-            self.individual_label.setText(text)
-            self.individual_label.setToolTip("; ".join(notes) if notes else "")
+            tip = (f"Writes taxon, sex and qualifiers of this track to its {targets} linked track"
+                   f"{'s' if targets > 1 else ''}, which keep their flags, tags and notes.")
+        self.apply_linked_btn.setToolTip(tip)
 
     def _apply_link_style(self) -> None:
-        """Style the 'Same individual' button; a first track gets a tint (computed, no rgba blending)."""
+        """Style the 'Same individual' button and the box of the linking rows (tints computed, no rgba blending)."""
         link = QColor(COLOR_FLAG_SAME_INDIVIDUAL)
-        back = QApplication.palette().color(QPalette.ColorRole.Button)
-        tint = QColor(*(round((a + b) / 2) for a, b in
-                        ((link.red(), back.red()), (link.green(), back.green()), (link.blue(), back.blue()))))
+
+        def mix(back: QColor, share: float) -> str:
+            """Return 'share' of the link color mixed into 'back' as a hex color."""
+            return QColor(*(round(a * share + b * (1 - share)) for a, b in
+                            ((link.red(), back.red()), (link.green(), back.green()),
+                             (link.blue(), back.blue())))).name()
+
+        window = QApplication.palette().color(QPalette.ColorRole.Window)
+        # A light tint of the link color, with a stronger border
+        self.link_box.setStyleSheet(
+            f"QFrame#linkBox {{ background-color: {mix(window, 0.10)}; "
+            f"border: 1px solid {mix(window, 0.45)}; border-radius: 4px; }}")
         self.link_btn.setStyleSheet(
             _FLAG_BTN_STYLE
             + f"QPushButton:checked {{ background-color: {COLOR_FLAG_SAME_INDIVIDUAL}; color: #F5F5F5; }}"
-            f'QPushButton[chainFirst="true"]:!checked {{ background-color: {tint.name()}; }}'
         )
-
-    def _apply_link_values(self) -> None:
-        """Store the ticked entries as links."""
-        if self._loading or self._syncing_links:
-            return
-        links = join_links([str(value) for value in self.link_combo.value()])
-        if links == self._verdict.same_individual_as:
-            return  # already stored
-        self._verdict.same_individual_as = links
-        self._commit(validate=self._verdict.validated)
 
     def _on_agree(self) -> None:
         """Agree down to the model rank."""
@@ -3598,26 +3647,14 @@ class VerdictPanel(QWidget):
         self.batch_action.emit("low_quality", {"checked": checked, "reason": self._verdict.image_quality_reason})
 
     def _on_link_toggled(self, checked: bool) -> None:
-        """Link the nearest earlier track, or remove all links; with a selection, link or unlink the selection."""
+        """Let the page link or unlink the shown track, or the selection (it changes other tracks as well)."""
         if self._loading:
             return
         if self._batch_link is not None:
             self.batch_action.emit("same_individual", {"checked": checked})  # the page links the selected tracks
-            return
-        if checked:
-            if not self._link_candidates:
-                self._sync_widgets()
-                return
-            self._verdict.same_individual_as = with_link(None, str(self._link_candidates[0]["track_id"]), True)
         else:
-            self._verdict.same_individual_as = None
-        self._commit(validate=self._verdict.validated)
-
-    def _on_link_values(self, _values: tuple[Any, ...]) -> None:
-        """Apply the ticked dropdown entries after the combo's own signal."""
-        if self._loading or self._syncing_links:
-            return
-        QTimer.singleShot(0, self._apply_link_values)
+            self.link_requested.emit()
+        self._render_links()  # the stored state, also if nothing changed
 
     def _on_multiple_toggled(self, checked: bool) -> None:
         """Set or clear the multiple individuals flag (also for the batch)."""
@@ -4015,7 +4052,7 @@ class ValidationPage(QWidget):
         self.compare_view.setFixedHeight(_COMPARE_CELL + 26 + 22)  # cell, label row and horizontal scrollbar
         self.compare_view.setToolTip(
             "One crop per similar track: the other tracks of this individual, the earlier tracks offered as a "
-            "link, then the tracks of the run the model predicted as the same taxon, most confident first"
+            "link, then the tracks of your queue the model predicted as the same taxon, most confident first"
         )
         self.compare_view.open_requested.connect(self._on_compare_open)
         center_layout.addWidget(self.compare_view, 0)
@@ -4049,6 +4086,8 @@ class ValidationPage(QWidget):
         self.verdict_panel.custom_taxon_added.connect(self._on_custom_taxon)
         self.verdict_panel.batch_action.connect(self._on_batch_action)
         self.verdict_panel.apply_to_selection_requested.connect(self._apply_determination_to_selection)
+        self.verdict_panel.apply_to_linked_requested.connect(self._apply_determination_to_linked)
+        self.verdict_panel.link_requested.connect(self._toggle_link)
         self.verdict_panel.jump_requested.connect(self._on_link_jump)
         right_layout.addWidget(
             create_groupbox("Your verdict", COLOR_GROUP_VALIDATION, self.verdict_panel)  # type: ignore[arg-type]
@@ -4390,12 +4429,10 @@ class ValidationPage(QWidget):
         verdict = self.session.verdict(key)
         if verdict is None:
             return RowStatus(individual=individual, n_individual=n_individual, link_candidate=candidate)
-        linked = verdict.same_individual_as if not verdict.false_positive else None
-        continued = join_links(self.session.successors_of(key))
         if not verdict.validated:
             return RowStatus(None, verdict.image_quality == "low",
                              has_qualifier(verdict.qualifier, ID_QUALIFIER_INC),
-                             verdict.multiple_individuals, linked, continued, individual, n_individual, candidate,
+                             verdict.multiple_individuals, individual, n_individual, candidate,
                              verdict.prefilled_from, verdict.prefill_edited, verdict.tags, verdict.notes.strip())
         verdict_type, _, lowest = self.session.derived(key)
         determination, lineage = None, ()
@@ -4409,7 +4446,7 @@ class ValidationPage(QWidget):
         return RowStatus(verdict_type, verdict.image_quality == "low",
                          bool(has_qualifier(verdict.qualifier, ID_QUALIFIER_INC) and lowest),
                          verdict.multiple_individuals if not verdict.false_positive else None,
-                         linked, continued, individual, n_individual, candidate,
+                         individual, n_individual, candidate,
                          verdict.prefilled_from, verdict.prefill_edited, verdict.tags, verdict.notes.strip(),
                          determination, lineage)
 
@@ -4679,13 +4716,13 @@ class ValidationPage(QWidget):
                     self._show_image_info(self._image_rows[min(self._single_index, len(self._image_rows) - 1)])
 
     def _link_context(self, key: TrackKey) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Return '(link candidates, individual)' of a track."""
+        """Return '(link candidates, individual)' of a track; the candidates are earlier tracks of the queue."""
         if self.run is None or self.session is None:
             return [], []
         candidates = []
         for cand in self.run.previous_tracks(key):
-            if self._link_excluded(cand["key"]):
-                continue
+            if cand["key"] not in self._key_set or self._link_excluded(cand["key"]):
+                continue  # only tracks of the queue are linked (the validator sees them)
             cand["human"] = self._human_lineage(cand["key"])
             candidates.append(cand)
         group = []
@@ -4702,11 +4739,23 @@ class ValidationPage(QWidget):
                 group.append({
                     "key": member, "track_id": member[2], "is_current": member == key, "in_queue": member in queue,
                     "human": self._human_lineage(member), "start_time": row.get("start_time"),
+                    "determined": self._determination_with_rank(member),
+                    "pred": None if self.session.blind else self.session.model_lineage(member),
                     "end_time": row.get("end_time"), "warning": "false positive" if false_positive else None,
                     "note": MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK].lower() if in_track else None,
                     "gap_s": self.run.link_gap(member, key),
                 })
         return candidates, group
+
+    def _determination_with_rank(self, key: TrackKey) -> str | None:
+        """Return the determination of a track as its list row shows it, with its rank, e.g. 'Syrphidae (family)',
+        'Episyrphus balteatus agg. (species)' or 'sp. A (morphospecies)'; None if not determined.
+        """
+        status = self._status_of(key)
+        if not status.determination or self.session is None:
+            return None
+        rank = MORPHOSPECIES_KEY if status.lineage and status.lineage[-1] else self.session.derived(key)[2]
+        return f"{status.determination} ({rank})"
 
     def _human_lineage(self, key: TrackKey) -> Lineage | None:
         """Return the validator's lineage of a track, None if not validated or a false positive."""
@@ -4957,35 +5006,35 @@ class ValidationPage(QWidget):
         items: list[dict[str, Any]] = []
         shown: set[TrackKey] = {key}
 
-        def revealed(other_key: TrackKey) -> bool:
-            """Blind: the prediction of a queue track stays hidden until it is determined."""
-            if not session.blind or other_key not in queue:
+        def comparable(other_key: TrackKey) -> bool:
+            """A track of the queue; blind: its prediction stays hidden until it is determined."""
+            if other_key not in queue:
+                return False
+            if not session.blind:
                 return True
             entry = session.verdict(other_key)
             return entry is not None and entry.validated
 
         def add_same_taxon(taxon: str | None) -> int:
-            """Tracks predicted as 'taxon' with the highest probability."""
+            """Tracks of the queue predicted as 'taxon' with the highest probability."""
             if not taxon:
                 return 0
             added = 0
             for other_key, prob in run.tracks_predicted_as(rank, taxon):
-                if other_key in shown or not revealed(other_key):
+                if other_key in shown or not comparable(other_key):
                     continue
                 path = run.best_crop(other_key, taxon)
                 if path is None:
                     continue
                 shown.add(other_key)
-                in_queue = other_key in queue
                 items.append({
                     "path": str(path), "label": f"ID {other_key[2]}",
                     "tooltip": f"{taxon}\nTrack {other_key[2]} · {_device_name(other_key[0], run.device_numbers)} · "
                                f"session {other_key[1]}\n"
-                               f"weighted probability {_fmt(prob)}"
-                               + ("" if in_queue else "\n(not in your validation queue)"),
+                               f"weighted probability {_fmt(prob)}",
                     "data": {},
                 })
-                self._compare_keys.append(other_key if in_queue else None)
+                self._compare_keys.append(other_key)
                 added += 1
                 if added >= _COMPARE_SAME_TAXON_MAX:
                     break
@@ -5030,7 +5079,7 @@ class ValidationPage(QWidget):
         # Show other tracks with this prediction
         taxon = row.get(col)
         available = sum(1 for other_key, _ in run.tracks_predicted_as(rank, taxon)
-                        if other_key not in shown and revealed(other_key)) if taxon else 0
+                        if other_key not in shown and comparable(other_key)) if taxon else 0
         n_same = add_same_taxon(taxon)
         self.compare_model.set_images(items)
         parts = []
@@ -5042,7 +5091,7 @@ class ValidationPage(QWidget):
             parts.append(f"{n_same} most confident of {available} tracks predicted as <i>{taxon}</i>"
                          if n_same < available else
                          f"all {n_same} other track{'' if n_same == 1 else 's'} predicted as <i>{taxon}</i>")
-        text = " · ".join(parts) if parts else "no similar tracks in this run"
+        text = " · ".join(parts) if parts else "no similar tracks in your queue"
         self.compare_label.setText(text)
         self.compare_label.setToolTip(text)
 
@@ -5243,19 +5292,23 @@ class ValidationPage(QWidget):
         if len(targets) > 1 and not self._confirm_batch(len(targets), "reset"):
             return
         changed = 0
+        relinked: dict[TrackKey, list[str]] = {}
         for key in targets:
-            if self.session.verdict(key) is None:
-                continue
-            linked_before = self.session.group_of(key)
-            self.session.reset(key)
+            if self.session.verdict(key) is None and len(self.session.group_of(key)) < 2:
+                continue  # nothing recorded (a track without an entry can still be linked by a later one)
+            # Reset discards the link too: the tracks before and after it stay one individual
+            for later, before in self._relink(key, "reset").items():
+                relinked.setdefault(later, before)
             changed += 1
-            self._refresh_individual(key, linked_before)
         self._refresh_shown_track()
         self._sync_batch()
         self._update_progress()
         self._save_timer.start()
-        if len(targets) > 1:
-            self._show_message(f"Reset {changed} tracks")
+        notes = self._relink_notes(relinked)
+        if len(targets) > 1 or notes:
+            self._show_message((f"Reset {changed} tracks" if len(targets) > 1 else f"Reset ID {targets[0][2]}")
+                               + (f" · relinked {notes}" if notes else ""),
+                               12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
 
     def _refresh_shown_track(self) -> None:
         """Reload the form, links and comparison strip of the shown track after a change to the selection.
@@ -5287,14 +5340,13 @@ class ValidationPage(QWidget):
             self.track_model.set_link_highlight({})
             return
         group = set(self.session.group_of(key))
-        highlight = {other: ("linked", f"Same individual as the shown track ID {key[2]}")
-                     for other in group if other != key}
+        highlight = {other: ("linked", "") for other in group if other != key}
         for other, gap in self._link_partners.get(key, {}).items():
             if other in group or self._link_excluded(other):
                 continue
             when = f"{gap:g} s gap" if gap >= 0 else f"{-gap:g} s overlap"
             highlight[other] = ("candidate", (f"Link candidate of the shown track ID {key[2]} ({when}) - "
-                                              "select both and press L to link"))
+                                              "select both to link them"))
         self.track_model.set_link_highlight(highlight)
 
     def _batch_targets(self) -> list[TrackKey]:
@@ -5358,8 +5410,49 @@ class ValidationPage(QWidget):
         self._show_message(f"Applied to {changed} tracks" + (f" · relinked {notes}" if notes else ""),
                            12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
 
+    def _toggle_link(self) -> None:
+        """L on the shown track alone: remove it from its individual, else link the nearest earlier track."""
+        if self.session is None or self._current is None or self._link_excluded(self._current):
+            return
+        session, key = self.session, self._current
+        self._flush_time()
+        if len(session.group_of(key)) > 1:
+            notes = self._relink_notes(self._leave_individual(key))
+            message = f"ID {key[2]} removed from its individual" + (f" · relinked {notes}" if notes else "")
+        elif self._link_candidates:
+            earlier = self._link_candidates[0]["key"]
+            self._set_links(key, with_link(self._stored_links(key), earlier[2], True))
+            message = f"ID {key[2]} linked to ID {earlier[2]}"
+        else:
+            return
+        self._refresh_shown_track()
+        self._sync_batch()
+        self._update_progress()
+        self._save_timer.start()
+        self._show_message(message, 12000 if "relinked" in message else _MESSAGE_DURATION_MS_DEFAULT)
+
+    def _stored_links(self, key: TrackKey) -> str | None:
+        """Return the stored 'same_individual_as' value of a track."""
+        entry = self.session.verdict(key) if self.session is not None else None
+        return entry.same_individual_as if entry is not None else None
+
+    def _set_links(self, key: TrackKey, value: str | None) -> None:
+        """Store the links of a track (a pending entry without a verdict) and repaint its individual."""
+        if self.session is None:
+            return
+        session = self.session
+        existing = session.verdict(key)
+        linked_before = session.group_of(key)
+        base = existing.copy() if existing is not None else Verdict(validated=False)
+        base.same_individual_as = value
+        if base.validated:
+            session.set_verdict(key, base)
+        else:
+            session.set_pending(key, base)
+        self._refresh_individual(key, linked_before)
+
     def _batch_link(self, keys: list[TrackKey], link: bool) -> None:
-        """Link the selected tracks as one individual per device/session, or remove their links."""
+        """Link the selected tracks as one individual per device/session, or remove them from their individuals."""
         if self.session is None or self.run is None:
             return
         pairs = self._confirm_batch_link(keys) if link else []
@@ -5367,35 +5460,27 @@ class ValidationPage(QWidget):
             self._sync_batch()  # the button shows the selection's state again
             return
         session = self.session
-        links: dict[TrackKey, str | None] = {}
         if link:
+            changed: set[TrackKey] = set()
             for later, earlier in pairs:
-                if later not in links:
-                    entry = session.verdict(later)
-                    links[later] = entry.same_individual_as if entry is not None else None
-                links[later] = with_link(links[later], earlier[2], True)
+                if earlier not in session.group_of(later):  # already joined by an earlier pair of the batch
+                    self._set_links(later, with_link(self._stored_links(later), earlier[2], True))
+                    changed.update((later, earlier))
+            message = f"Linked {len(changed)} tracks"
         else:
-            links = {key: None for key in keys if not self._link_excluded(key) and session.predecessors_of(key)}
-        changed: set[TrackKey] = set()
-        for key, value in links.items():
-            existing = session.verdict(key)
-            if existing is not None and existing.same_individual_as == value:
-                continue
-            before = parse_links(existing.same_individual_as) if existing is not None else []
-            changed.update([key, *((key[0], key[1], tid) for tid in set(before) ^ set(parse_links(value)))])
-            linked_before = session.group_of(key)
-            base = existing.copy() if existing is not None else Verdict(validated=False)
-            base.same_individual_as = value
-            if base.validated:
-                session.set_verdict(key, base)
-            else:
-                session.set_pending(key, base)
-            self._refresh_individual(key, linked_before)
+            members = [key for key in keys if not self._link_excluded(key) and len(session.group_of(key)) > 1]
+            relinked: dict[TrackKey, list[str]] = {}
+            for key in members:
+                for later, before in self._leave_individual(key).items():
+                    relinked.setdefault(later, before)
+            notes = self._relink_notes({k: v for k, v in relinked.items() if k not in members})
+            message = (f"Removed {len(members)} tracks from their individuals"
+                       + (f" · relinked {notes}" if notes else ""))
         self._refresh_shown_track()
         self._sync_batch()
         self._update_progress()
         self._save_timer.start()
-        self._show_message(f"{'Linked' if link else 'Unlinked'} {len(changed)} tracks")
+        self._show_message(message, 12000 if "relinked" in message else _MESSAGE_DURATION_MS_DEFAULT)
 
     def _confirm_batch_link(self, keys: list[TrackKey]) -> list[tuple[TrackKey, TrackKey]] | None:
         """Return the '(later, earlier)' links of a batch to set (see _batch_link_pairs()), None if cancelled.
@@ -5444,13 +5529,13 @@ class ValidationPage(QWidget):
 
     def _batch_link_pairs(self, keys: list[TrackKey]) -> list[tuple[TrackKey, TrackKey]]:
         """Return the '(later, earlier)' links of a batch: consecutive selected tracks of a device/session in time
-        order, whatever their gap (see _confirm_batch_link()).
+        order, whatever their gap (see _confirm_batch_link()), unless both already belong to one individual.
 
         False positives are left out, so the chain bridges them.
         """
-        if self.run is None:
+        if self.run is None or self.session is None:
             return []
-        run = self.run
+        run, session = self.run, self.session
         groups: dict[tuple[str, str], list[TrackKey]] = {}
         for key in keys:
             if not self._link_excluded(key):
@@ -5458,23 +5543,25 @@ class ValidationPage(QWidget):
         pairs = []
         for members in groups.values():
             ordered = sort_tracks_chronologically(members, run.track_start_times)
-            pairs += [(later, earlier) for earlier, later in pairwise(ordered)]
+            pairs += [(later, earlier) for earlier, later in pairwise(ordered)
+                      if earlier not in session.group_of(later)]
         return pairs
 
-    def _batch_link_state(self) -> tuple[bool, bool, str] | None:
-        """Return '(enabled, checked, tooltip)' of the 'Same individual' button for the selection, None without one.
+    def _batch_link_state(self) -> tuple[bool, str] | None:
+        """Return '(checked, kind)' of the 'Same individual' button for the selection (see set_batch_link()), None
+        without one.
 
-        Checked (pressing unlinks) once all links of the selection are set, or if only stored links remain.
+        It links while two consecutive selected tracks are not one individual yet; once they all are, it is checked
+        and removes the selected tracks from their individuals.
         """
         if self.session is None or not self._batch_targets():
             return None
         keys = self._selected_keys()
-        pairs = self._batch_link_pairs(keys)
-        if any(earlier[2] not in self.session.predecessors_of(later) for later, earlier in pairs):
-            return True, False, _LINK_BTN_BATCH_TOOLTIPS["link"]
-        if any(not self._link_excluded(key) and self.session.predecessors_of(key) for key in keys):
-            return True, True, _LINK_BTN_BATCH_TOOLTIPS["unlink"]
-        return False, False, _LINK_BTN_BATCH_TOOLTIPS["none"]
+        if self._batch_link_pairs(keys):
+            return False, "link"
+        if any(not self._link_excluded(key) and len(self.session.group_of(key)) > 1 for key in keys):
+            return True, "unlink"
+        return False, "none"
 
     def _link_excluded(self, key: TrackKey) -> bool:
         """Return whether a track cannot be linked (a false positive)."""
@@ -5487,15 +5574,35 @@ class ValidationPage(QWidget):
         Returns:
             The earlier track IDs each changed track linked to before, for _relink_notes().
         """
+        return self._relink(key, "around")
+
+    def _leave_individual(self, key: TrackKey) -> dict[TrackKey, list[str]]:
+        """Take a track out of its individual (see ValidationSession.leave_individual()).
+
+        Returns:
+            As _relink_around().
+        """
+        return self._relink(key, "leave")
+
+    def _relink(self, key: TrackKey, how: str) -> dict[TrackKey, list[str]]:
+        """Relink the tracks linking to 'key' around it and repaint the rows (see _relink_around()).
+
+        Args:
+            key: The track.
+            how: 'around' (a false positive), 'leave' (leave the individual) or 'reset' (reset the track).
+        """
         if self.session is None:
             return {}
         session = self.session
         before = {(key[0], key[1], tid): session.predecessors_of((key[0], key[1], tid))
                   for tid in session.successors_of(key)}
         linked_before = session.group_of(key)
-        relinked = session.relink_around(key)
+        relinked = {"around": session.relink_around, "leave": session.leave_individual,
+                    "reset": lambda k: session.reset(k, leave_individual=True)}[how](key)
         for later, _earlier in relinked:
             self._refresh_individual(later, linked_before)
+        if how != "around":
+            self._refresh_individual(key, linked_before)
         return {later: before[later] for later, _earlier in relinked}
 
     def _relink_notes(self, relinked: dict[TrackKey, list[str]]) -> str:
@@ -5531,22 +5638,7 @@ class ValidationPage(QWidget):
         if not self._confirm_batch(len(targets), "copy determination"):
             return
         confirmed = not current.validated
-        self._shown_relinked = {}
-        if confirmed:
-            current = self.verdict_panel.confirm_current()
-        relinked, self._shown_relinked = self._shown_relinked, {}
-        changed = 0
-        for key in targets:
-            verdict = self.verdict_panel.batch_verdict("apply_determination", current, self.session.model_lineage(key),
-                                                       self.session.verdict(key))
-            if verdict is None:
-                continue
-            changed += 1
-            linked_before = self.session.group_of(key)  # a copied false positive leaves its individual
-            self.session.set_verdict(key, verdict)
-            for later, before in self._relink_around(key).items():
-                relinked.setdefault(later, before)
-            self._refresh_individual(key, linked_before)
+        changed, relinked = self._copy_determination(targets)
         if relinked:
             self._refresh_shown_track()
         self._sync_batch()
@@ -5557,6 +5649,131 @@ class ValidationPage(QWidget):
                            + (" (shown track confirmed)" if confirmed else "")
                            + (f" · relinked {notes}" if notes else ""),
                            12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
+
+    def _apply_determination_to_linked(self) -> None:
+        """Copy the shown track's determination to the other tracks of its individual in the queue.
+
+        Tracks determined differently and tracks with different taxa in track are listed in a confirmation first.
+        Tracks outside the queue never get a verdict.
+        """
+        if self.session is None or self._current is None:
+            return
+        current = self.verdict_panel.current_verdict()
+        if current.false_positive:
+            return  # cannot be linked
+        if not current.validated and not current.determinate_ranks():
+            QMessageBox.information(self, "Apply determination",
+                                    "Determine the shown track first, then apply it to the linked tracks.")
+            return
+        members = [m["key"] for m in self._link_group if not m.get("is_current") and m.get("in_queue")]
+        targets: list[TrackKey] = []
+        conflicts: list[tuple[TrackKey, list[str]]] = []
+        unchanged = 0
+        for key in members:
+            existing = self.session.verdict(key)
+            new = self.verdict_panel.batch_verdict("apply_determination", current, self.session.model_lineage(key),
+                                                   existing)
+            if new is None:
+                continue
+            reasons = []
+            if existing is not None and existing.validated:
+                if (existing.val, existing.qualifier, existing.sex, existing.false_positive) == (
+                        new.val, new.qualifier, new.sex, new.false_positive):
+                    unchanged += 1
+                    continue
+                status = self._status_of(key)
+                reasons.append(f"determined as {status.determination}" if status.determination
+                               else VERDICT_LABELS.get(status.verdict or "", "-").lower())
+            if (existing is not None and not existing.false_positive
+                    and existing.multiple_individuals == DIFFERENT_TAXA_IN_TRACK):
+                reasons.append(MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK].lower())
+            targets.append(key)
+            if reasons:
+                conflicts.append((key, reasons))
+        if not targets:
+            self._show_message("The linked tracks already have this determination" if unchanged
+                               else "No linked track of your queue to apply it to")
+            return
+        if conflicts:
+            targets = self._confirm_linked_conflicts(self._current, targets, conflicts)
+            if not targets:
+                return
+        confirmed = not current.validated
+        changed, relinked = self._copy_determination(targets)
+        self._refresh_shown_track()  # the individual line and the Recent chips show the members' determinations
+        self._sync_batch()
+        self._update_progress()
+        self._save_timer.start()
+        notes = self._relink_notes(relinked)
+        self._show_message(f"Determination applied to {changed} linked track{'s' if changed != 1 else ''}"
+                           + (" (shown track confirmed)" if confirmed else "")
+                           + (f" · {unchanged} already had it" if unchanged else "")
+                           + (f" · relinked {notes}" if notes else ""),
+                           12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
+
+    def _confirm_linked_conflicts(self, shown: TrackKey, targets: list[TrackKey],
+                                  conflicts: list[tuple[TrackKey, list[str]]]) -> list[TrackKey]:
+        """Ask before the determination of 'shown' overwrites linked tracks ('conflicts': track, reasons).
+
+        A conflict is a different determination or different taxa in track.
+
+        Returns:
+            The tracks to write: all 'targets', only those without a conflict, or none (cancelled).
+        """
+        lines = [f"ID {key[2]}: {', '.join(reasons)}" for key, reasons in conflicts[:_BATCH_LINK_LISTED]]
+        if len(conflicts) > _BATCH_LINK_LISTED:
+            lines.append(f"... and {len(conflicts) - _BATCH_LINK_LISTED} more")
+        conflicting = {key for key, _reasons in conflicts}
+        others = [key for key in targets if key not in conflicting]
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Question)
+        msg.setWindowTitle("Apply determination")
+        msg.setText(f"Check {'this linked track' if len(conflicts) == 1 else 'these linked tracks'} first:\n\n"
+                    + "\n".join(lines)
+                    + f"\n\nApply the determination of the shown track ID {shown[2]} to "
+                    + ("it" if len(conflicts) == 1 else "them") + " as well?")
+        all_btn = msg.addButton(f"Apply to all {len(targets)}" if len(targets) > 1 else "Apply",
+                                QMessageBox.ButtonRole.AcceptRole)
+        others_btn = (msg.addButton(f"Only the other {len(others)}", QMessageBox.ButtonRole.ActionRole)
+                      if others else None)
+        msg.addButton(QMessageBox.StandardButton.Cancel)
+        msg.exec()
+        clicked = msg.clickedButton()
+        if clicked is all_btn:
+            return targets
+        if others_btn is not None and clicked is others_btn:
+            return others
+        return []
+
+    def _copy_determination(self, targets: list[TrackKey]) -> tuple[int, dict[TrackKey, list[str]]]:
+        """Confirm the shown track if it is still to do and write its determination to 'targets'.
+
+        The targets keep their own flags, tags, notes and links (see VerdictPanel.batch_verdict()).
+
+        Returns:
+            '(changed tracks, relinked)', see _relink_around() for 'relinked'.
+        """
+        session = self.session
+        if session is None:
+            return 0, {}
+        current = self.verdict_panel.current_verdict()
+        self._shown_relinked = {}
+        if not current.validated:
+            current = self.verdict_panel.confirm_current()
+        relinked, self._shown_relinked = self._shown_relinked, {}
+        changed = 0
+        for key in targets:
+            verdict = self.verdict_panel.batch_verdict("apply_determination", current, session.model_lineage(key),
+                                                       session.verdict(key))
+            if verdict is None:
+                continue
+            changed += 1
+            linked_before = session.group_of(key)  # a copied false positive leaves its individual
+            session.set_verdict(key, verdict)
+            for later, before in self._relink_around(key).items():
+                relinked.setdefault(later, before)
+            self._refresh_individual(key, linked_before)
+        return changed, relinked
 
     def _step(self, delta: int) -> None:
         """Show the next or previous track of the list."""
@@ -5863,8 +6080,9 @@ class StatsDialog(QDialog):
             else "No validated track is linked as the same individual as another one ('Same individual', L)."
         ))
         self.tables["linked"].setToolTip(
-            f"{n_linked} validated tracks linked as the same individual as another track · "
-            f"{conflicts.height} pairs with contradicting determinations"
+            f"{n_linked} validated track{'s' if n_linked != 1 else ''} linked as the same individual as another "
+            f"track · {conflicts.height} pair{'s' if conflicts.height != 1 else ''} with contradicting "
+            "determinations"
         )
         self._fill("reliability", reliability_by_prob_bin(frame, rank, self.prob_edges, include_low, include_inc))
         taxa_cols = ["taxon", "n_validated", "n_correct", "n_wrong", "n_false_positive", "precision",
@@ -6272,6 +6490,14 @@ def _fmt_time(value: Any) -> str:
     return text.replace("T", " ")[:19]
 
 
+def _apply_linked_label(targets: int) -> str:
+    """Return the label of 'Apply determination' with the number of linked tracks it writes to (none: no count).
+
+    The count follows a middle dot: parentheses in the verdict form name shortcuts.
+    """
+    return f"Apply determination · {targets}" if targets else "Apply determination"
+
+
 def _header_item(table: QTableWidget, col: int) -> QTableWidgetItem:
     """Return the header item of a column labeled with setHorizontalHeaderLabels."""
     item = table.horizontalHeaderItem(col)
@@ -6315,6 +6541,16 @@ def _fmt_gap(gap_s: float) -> str:
         minutes = int(seconds // 60)
         text = f"{minutes // 60} h {minutes % 60} min"
     return f"{text} {'overlap' if gap_s < 0 else 'before'}"
+
+
+def _member_taxon(determined: str | None, pred: Lineage | None) -> str:
+    """Return a member's determination (see ValidationPage._determination_with_rank()), else its lowest predicted
+    taxon ('pred' None when blind).
+    """
+    if determined:
+        return determined
+    rank = next((r for r in reversed(VALIDATION_RANKS) if pred and pred.get(r) and pred[r] != INDET_LABEL), None)
+    return f"{pred[rank]} (prediction)" if pred and rank else "not determined yet"
 
 
 def _fmt_range(name: str, low: float | None, high: float | None, unit: str = "") -> str:

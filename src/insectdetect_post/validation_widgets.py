@@ -745,6 +745,35 @@ class SingleImageView(QWidget):
         event.accept()
 
 
+class ElidedLabel(QLabel):
+    """One-line label that ends in '…' when its text does not fit, with the full text as tooltip."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self._color = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_full_text(self, text: str, color: str = "") -> None:
+        """Show 'text' (plain), in 'color' if given."""
+        self._full, self._color = text, color
+        self.setToolTip(text)
+        self._elide()
+
+    def full_text(self) -> str:
+        """Return the text before eliding."""
+        return self._full
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        text = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width() - 2))
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        self.setText(f"<span style='color:{self._color}'>{text}</span>" if self._color else text)
+
+
 class RowStatus(NamedTuple):
     """State of one track row (see TrackListModel.set_status_provider()).
 
@@ -753,8 +782,6 @@ class RowStatus(NamedTuple):
         low_quality: Low image quality flag.
         uncertain: Determination carries 'inc.'.
         multiple: MULTIPLE_INDIVIDUALS_TYPES entry, or None.
-        linked: Earlier track IDs this track continues (';'-separated), or None.
-        continued: Later track IDs continuing this track (';'-separated), or None.
         individual: Track ID naming the individual, None without links.
         n_individual: Tracks of that individual (0 without links).
         link_candidate: An earlier or later track of the queue could be linked (neither a false positive).
@@ -771,8 +798,6 @@ class RowStatus(NamedTuple):
     low_quality: bool = False
     uncertain: bool = False
     multiple: str | None = None
-    linked: str | None = None
-    continued: str | None = None
     individual: str | None = None
     n_individual: int = 0
     link_candidate: bool = False
@@ -1085,8 +1110,6 @@ class TrackListModel(QAbstractListModel):
                     + ("\nUncertain (inc.)" if status.uncertain else "")
                     + (f"\nIndividual: ID {status.individual} ({status.n_individual} tracks)"
                        if status.individual else "")
-                    + (f"\nSame individual as ID {status.linked.replace(';', ', ')}" if status.linked else "")
-                    + (f"\nContinued by ID {status.continued.replace(';', ', ')}" if status.continued else "")
                     + (f"\nMultiple individuals: {MULTIPLE_INDIVIDUALS_LABELS.get(status.multiple, status.multiple)}"
                        if status.multiple else "")
                     + ("\nLow image quality" if status.low_quality else "")

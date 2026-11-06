@@ -820,8 +820,34 @@ class ValidationSession:
         entry = self.verdicts.get(key)
         if entry is None or not entry.false_positive:
             return []
+        return self._relink_successors(key, parse_links(entry.same_individual_as))
+
+    def leave_individual(self, key: TrackKey) -> list[tuple[TrackKey, list[TrackKey]]]:
+        """Take a track out of its individual; the tracks before and after it stay linked.
+
+        The tracks linking to 'key' link to its earlier tracks instead, as for a false positive (see
+        relink_around()), and the links of 'key' are removed.
+
+        Returns:
+            '(later track, earlier tracks it now links to)' per relinked track, as relink_around().
+        """
+        entry = self.verdicts.get(key)
+        if entry is not None and entry.false_positive:
+            return []
+        relinked = self._relink_successors(key, parse_links(entry.same_individual_as) if entry is not None else [])
+        if entry is not None and entry.same_individual_as:
+            verdict = entry.copy()
+            verdict.same_individual_as = None
+            if verdict.validated:
+                self.set_verdict(key, verdict)
+            else:
+                self.set_pending(key, verdict)
+        return relinked
+
+    def _relink_successors(self, key: TrackKey, earlier_ids: list[str]) -> list[tuple[TrackKey, list[TrackKey]]]:
+        """Let the tracks linking to 'key' link to 'earlier_ids' instead (false positives left out)."""
         device, session_id = key[0], key[1]
-        earlier = [(device, session_id, tid) for tid in parse_links(entry.same_individual_as)]
+        earlier = [(device, session_id, tid) for tid in earlier_ids]
         earlier = [e for e in earlier if not ((other := self.verdicts.get(e)) is not None and other.false_positive)]
         relinked = []
         for tid in self.successors_of(key):
@@ -941,8 +967,21 @@ class ValidationSession:
         self._log("prefilled", key, entry)
         self.unsaved = True
 
-    def reset(self, key: TrackKey) -> None:
-        """Remove the human verdict of a track."""
+    def reset(self, key: TrackKey, leave_individual: bool = False) -> list[tuple[TrackKey, list[TrackKey]]]:
+        """Remove the human verdict of a track.
+
+        Args:
+            key: The track.
+            leave_individual: Also take it out of its individual: the tracks linking to it link
+                to its earlier tracks instead (see leave_individual()). Without, only its own links go.
+
+        Returns:
+            The relinked tracks, as relink_around() (empty without 'leave_individual').
+        """
+        entry = self.verdicts.get(key)
+        relinked = []
+        if leave_individual and (entry is None or not entry.false_positive):
+            relinked = self._relink_successors(key, parse_links(entry.same_individual_as) if entry else [])
         entry = self._remove(key)
         self._drop_recent(entry)
         if entry is not None:
@@ -952,6 +991,7 @@ class ValidationSession:
             if entry.seconds:
                 self._pending_seconds[key] = self._pending_seconds.get(key, 0.0) + entry.seconds
             self.unsaved = True
+        return relinked
 
     def add_seconds(self, key: TrackKey, seconds: float) -> None:
         """Add validation effort to a track (capped per interval to limit idle time)."""
