@@ -4219,7 +4219,8 @@ class ValidationPage(QWidget):
         start_key = tuple(last_key) if isinstance(last_key, list) and len(last_key) == 3 else None
         if start_key not in self._keys:
             validated = set(session.validated_keys())
-            start_key = next((k for k in self._keys if k not in validated), self._keys[0] if self._keys else None)
+            listed = self._visible_keys() or self._keys
+            start_key = next((k for k in listed if k not in validated), listed[0] if listed else None)
         if start_key is not None:
             self._show_track(start_key)
         if not session.meta["ui"].get("guidelines_shown"):
