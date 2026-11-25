@@ -358,8 +358,8 @@ _LINK_BATCH_TEXTS = {
     "link": ("link all selected tracks", "Link the selected tracks in time order as one individual"),
     "unlink": ("remove all selected tracks from their individual(s)",
                "Remove the selected tracks from their individuals; the tracks before and after them stay linked"),
-    "none": ("nothing to link", ("Disabled · links need two selected tracks of the same device and session "
-                                 "(false positives don't count)")),
+    "none": ("nothing to link", ("Disabled · links need two selected tracks of the same device and recording "
+                                 "session (false positives don't count)")),
 }
 
 # Verdict panel: more children of a parent than this are offered by type-ahead only, not as a dropdown list
@@ -368,6 +368,9 @@ _MAX_LISTED_CHILDREN = 3000
 # Verdict panel: tooltip of the morphospecies field
 _MORPHOSPECIES_TOOLTIP = ("Type a new morphospecies or pick one that was already added for the genus, clear the field "
                           "to remove it. Needs a determined genus and sets the species to 'indet.'.")
+
+# Verdict panel: tooltip of a taxon field holding a name that is not in the taxa list
+_FREE_TEXT_TOOLTIP = "Not in the taxa list (typed as free text)"
 
 # Track list: labels and tooltips of the filters (TrackListModel.FILTERS)
 _FILTER_LABELS = {
@@ -468,8 +471,8 @@ resume the session from the setup page.</p>
 
 <h3>The window</h3>
 <ul>
-<li><b>Left: the track list.</b> Each row shows the status, device (D1 &hellip;), session (S &hellip;), track ID
-and the prediction with its weighted probability. Status: &#9675; to do, &#10003; agree, &#9680; partial,
+<li><b>Left: the track list.</b> Each row shows the status, device (D1 &hellip;), recording session (S &hellip;),
+track ID and the prediction with its weighted probability. Status: &#9675; to do, &#10003; agree, &#9680; partial,
 &#9998; corrected, &#10005; not an arthropod, ? not determinable. After it, &#8258; marks multiple individuals and
 &#9662; low image quality. After the ID, &#8625;&times;n marks the first track of an individual with n tracks
 and &#8627; a track continuing it.</li>
@@ -922,8 +925,8 @@ class SetupPage(QWidget):
         self.settings_values_param.combo.set_maximum_display_items(0)  # show every selected entry
         self.settings_values_param.set_label("Filter camera settings")
         self.settings_values_param.set_placeholder("Select camera settings...")
-        self.settings_values_param.setToolTip("Only validate tracks of sessions with one of these camera settings; "
-                                              f"{NONE_LABEL} = sessions without a recorded setting")
+        self.settings_values_param.setToolTip("Only validate tracks of recording sessions with one of these camera "
+                                              f"settings; {NONE_LABEL} = recording sessions without a setting")
         self.filter_form.add_parameter(self.settings_values_param, checkable=True)
         self.settings_filter_check = self.filter_form.widgets()["setting_values_enabled"]
         self.settings_filter_check.setToolTip(self.settings_values_param.toolTip())
@@ -980,8 +983,8 @@ class SetupPage(QWidget):
         self.setting_param.text.setFrame(False)  # type: ignore[union-attr]
         self.sampling_form.add_parameter(self.setting_param, checkable=True)
         self.setting_check = self.sampling_form.widgets()["stratum_setting_enabled"]
-        setting_tip = ("Sample separately per camera setting (the platform or flower species recorded per "
-                       "session); needs at least two settings in the run")
+        setting_tip = ("Sample separately per camera setting (the platform or flower species recorded for each "
+                       "recording session); needs at least two settings in the run")
         self.setting_param.setToolTip(setting_tip)
         self.setting_check.setToolTip(setting_tip)
         self.min_param = create_num_param(
@@ -2197,6 +2200,7 @@ class TrackInfoPanel(QWidget):
         font.setPointSize(font.pointSize() + 2)
         font.setBold(True)
         self.title_label.setFont(font)
+        self.title_label.setMinimumWidth(1)
         layout.addWidget(self.title_label)
         self.meta_label = QLabel("")
         self.meta_label.setWordWrap(True)
@@ -2264,7 +2268,8 @@ class TrackInfoPanel(QWidget):
         self._shown = (run, key, row, model)
         device_id, session_id, track_id = key
         device = _device_name(device_id, run.device_numbers)
-        self.title_label.setText(f"Track ID {track_id}   ·   {device}   ·   session {session_id}")
+        self.title_label.setText(f"Track ID {track_id}   ·   {device}   ·   recording session {session_id}")
+        self.title_label.setToolTip(self.title_label.text())
         parts = [
             f"{_fmt_time(row.get('start_time'))} - {_fmt_time(row.get('end_time'))[11:] or '-'}",
             f"{_fmt(row.get('duration_s'), 1)} s",
@@ -2751,11 +2756,12 @@ class VerdictPanel(QWidget):
         self.notes_edit.textChanged.connect(self._on_notes_edited)
         layout.addWidget(self.notes_edit)
 
-        # Status label that shows the current verdict
+        # Status label that shows the current verdict (full line as tooltip)
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
         self.status_label.setFixedHeight(self.fontMetrics().lineSpacing() * 2 + 2)
+        self.status_label.setMinimumWidth(1)
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.status_label)
 
@@ -3246,6 +3252,9 @@ class VerdictPanel(QWidget):
             combo.set_text(self._display_name(rank, verdict.val.get(rank) or INDET_LABEL, parent_name))
             model_name = self._model.get(rank)
             human_name = verdict.val.get(rank)
+            free_text = (human_name not in (None, "", INDET_LABEL)
+                         and self._taxonomy.source_of(rank, human_name) == "free_text")
+            combo.setToolTip(_FREE_TEXT_TOOLTIP if free_text else "")
             if verdict.false_positive or not model_name or hidden:
                 mark, color = "", None
             elif human_name == model_name:
@@ -3292,7 +3301,7 @@ class VerdictPanel(QWidget):
         self._render_status()
 
     def _render_status(self) -> None:
-        """Show what the buttons do not: verdict type, agreement, qualifier mark, link conflict, free text, pre-fill."""
+        """Show what the buttons and fields do not: verdict type, agreement, qualifier mark, link conflict, pre-fill."""
         verdict_type, agree_rank, lowest = derive_verdict(self._model, self._verdict, self._model_rank)
         prefill = f" · <i>{self._prefill_note}</i>" if self._prefill_note else ""
         if not self._verdict.validated:
@@ -3309,14 +3318,10 @@ class VerdictPanel(QWidget):
             # Qualifier mark of the rank it applies to
             if mark := qualifier_mark(self._verdict.qualifier, lowest):
                 text += f" (<b>{mark}</b>)"
-            if morphospecies := self._verdict.morphospecies():
-                text += f" · morphospecies <b>{html.escape(morphospecies)}</b>"
         conflict = self._link_conflict() if self._link_allowed() else None
         if conflict:
             text += (f" · <b style='color:{COLOR_VERDICT['corrected']}'>⚠ ID {conflict[0]} determined as "
                      f"{conflict[3]} ({conflict[1]})</b>")
-        if self._verdict.val_source == "free_text":
-            text += " · <i>contains free-text taxon</i>"
         text += prefill
         self.status_label.setText(text)
         self.status_label.setToolTip(QTextDocumentFragment.fromHtml(text).toPlainText())
@@ -5030,7 +5035,7 @@ class ValidationPage(QWidget):
                 items.append({
                     "path": str(path), "label": f"ID {other_key[2]}",
                     "tooltip": f"{taxon}\nTrack {other_key[2]} · {_device_name(other_key[0], run.device_numbers)} · "
-                               f"session {other_key[1]}\n"
+                               f"recording session {other_key[1]}\n"
                                f"weighted probability {_fmt(prob)}",
                     "data": {},
                 })
@@ -5069,7 +5074,7 @@ class ValidationPage(QWidget):
             items.append({
                 "path": str(path), "label": label,
                 "tooltip": f"{headline}\nTrack {other_key[2]} · {_device_name(other_key[0], run.device_numbers)} · "
-                           f"session {other_key[1]} · "
+                           f"recording session {other_key[1]} · "
                            f"{images.height} crops" + ("" if in_queue else "\n(not in your validation queue)"),
                 "data": {},
             })

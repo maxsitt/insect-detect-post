@@ -836,7 +836,7 @@ def _not_assessable_expr() -> pl.Expr:
 
 
 def _has_qualifier(which: str) -> pl.Expr:
-    """Return the filter for rows whose 'val_qualifier' (e.g. 'inc. agg.') contains 'which'."""
+    """Return the filter for rows whose 'val_qualifier' (e.g. 'agg. inc.') contains 'which'."""
     return pl.col("val_qualifier").fill_null("").str.split(" ").list.contains(which)
 
 

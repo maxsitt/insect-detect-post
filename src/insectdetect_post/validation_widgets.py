@@ -1102,7 +1102,7 @@ class TrackListModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             pred = "(hidden)" if self._blind and status.verdict is None else (row.get("pred") or "-")
             verdict = VERDICT_LABELS.get(status.verdict, status.verdict) if status.verdict else "not validated"
-            return (f"Device: {_device_label(row)} = {row['device_id']}\nSession: {row['session_id']}\n"
+            return (f"Device: {_device_label(row)} = {row['device_id']}\nRecording session: {row['session_id']}\n"
                     f"Track ID: {row['track_id']}\n"
                     f"Prediction: {pred}\n"
                     + (f"Determination: {status.determination}\n" if status.determination else "")

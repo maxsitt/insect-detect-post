@@ -121,7 +121,7 @@ MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE = (DIFFERENT_TAXA_IN_CROPS, DIFFERENT_TAXA_I
 # Identification qualifiers (open nomenclature): 'inc.' = uncertain determination, 'agg.' = species aggregate
 ID_QUALIFIER_INC = "inc."
 ID_QUALIFIER_AGG = "agg."
-_ID_QUALIFIERS = (ID_QUALIFIER_INC, ID_QUALIFIER_AGG)
+_ID_QUALIFIERS = (ID_QUALIFIER_AGG, ID_QUALIFIER_INC)
 
 # Key of the morphospecies in a determination ('Verdict.val', recent lineages): no rank, see allowed_morphospecies()
 MORPHOSPECIES_KEY = "morphospecies"
@@ -129,8 +129,8 @@ MORPHOSPECIES_KEY = "morphospecies"
 # Open-nomenclature mark between the genus and a morphospecies name (e.g. 'Bombus sp. red-tailed')
 _MORPHOSPECIES_MARK = "sp."
 
-# Rank abbreviations written before a qualifier (e.g. 'Syrphidae fam. inc.')
-_RANK_ABBREVIATIONS = {"class": "cl.", "order": "ord.", "family": "fam.", "genus": "gen.", "species": "sp."}
+# Rank names written before 'inc.' (e.g. 'Syrphidae fam. inc.', 'Diptera order inc.'), as in Horton et al. (2021)
+_RANK_ABBREVIATIONS = {"class": "class", "order": "order", "family": "fam.", "genus": "gen.", "species": "sp."}
 
 # Rank column order in the session CSV (deepest first)
 _RANKS_CSV = VALIDATION_RANKS[::-1]
@@ -259,7 +259,7 @@ class Verdict:
     same_individual_as: str | None = None  # earlier track IDs, separated by _LINK_SEPARATOR
     val: dict[str, str | None] = field(default_factory=lambda: dict.fromkeys(VALIDATION_RANKS))
     val_source: str | None = None
-    qualifier: str | None = None  # space-separated _ID_QUALIFIERS, e.g. 'inc. agg.'
+    qualifier: str | None = None  # space-separated _ID_QUALIFIERS, e.g. 'agg. inc.'
     sex: str | None = None  # 'female' or 'male'
     tags: tuple[str, ...] = ()  # sorted, see parse_tags()
     notes: str = ""
@@ -342,7 +342,7 @@ def with_tag(tags: Iterable[str], tag: str, enabled: bool) -> tuple[str, ...]:
 
 
 def has_qualifier(qualifier: str | None, which: str) -> bool:
-    """Return whether a qualifier string (e.g. 'inc. agg.') contains 'which'."""
+    """Return whether a qualifier string (e.g. 'agg. inc.') contains 'which'."""
     return bool(qualifier) and which in qualifier.split()
 
 
@@ -353,6 +353,12 @@ def with_qualifier(qualifier: str | None, which: str, enabled: bool) -> str | No
         present.add(which)
     else:
         present.discard(which)
+    return _ordered(present)
+
+
+def _ordered(qualifiers: Iterable[str]) -> str | None:
+    """Return qualifiers as stored: space-separated in _ID_QUALIFIERS order, None if there are none."""
+    present = set(qualifiers)
     return " ".join(q for q in _ID_QUALIFIERS if q in present) or None
 
 
@@ -370,11 +376,14 @@ def allowed_qualifier(qualifier: str | None, lowest_rank: str | None) -> str | N
         return None
     if lowest_rank != "species":
         return with_qualifier(qualifier, ID_QUALIFIER_AGG, False)
-    return qualifier
+    return _ordered(qualifier.split())
 
 
 def qualifier_mark(qualifier: str | None, lowest_rank: str | None) -> str | None:
-    """Return the open-nomenclature mark after the taxon name, e.g. 'sp. inc.' or 'fam. inc.'.
+    """Return the open-nomenclature mark after the taxon name, e.g. 'sp. inc.', 'fam. inc.', 'agg.' or 'agg. inc.'.
+
+    'inc.' follows the level it applies to: the rank, or the aggregate ('Bombus terrestris agg. inc.', not
+    'sp. inc.', as an aggregate is no species determination).
 
     Args:
         qualifier: Stored qualifier string.
@@ -386,11 +395,10 @@ def qualifier_mark(qualifier: str | None, lowest_rank: str | None) -> str | None
     qualifier = allowed_qualifier(qualifier, lowest_rank)
     if not qualifier or not lowest_rank:
         return None
-    marks = []
+    aggregate = has_qualifier(qualifier, ID_QUALIFIER_AGG)
+    marks = [ID_QUALIFIER_AGG] if aggregate else []
     if has_qualifier(qualifier, ID_QUALIFIER_INC):
-        marks.append(f"{_RANK_ABBREVIATIONS[lowest_rank]} {ID_QUALIFIER_INC}")
-    if has_qualifier(qualifier, ID_QUALIFIER_AGG):
-        marks.append(ID_QUALIFIER_AGG)
+        marks.append(ID_QUALIFIER_INC if aggregate else f"{_RANK_ABBREVIATIONS[lowest_rank]} {ID_QUALIFIER_INC}")
     return " ".join(marks) or None
 
 
