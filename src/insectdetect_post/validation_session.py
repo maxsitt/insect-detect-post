@@ -23,6 +23,9 @@ Classes:
 Functions:
     safe_validator_name(): Filename-safe validator name.
     new_validation_session_id(): ID of a new session.
+    same_validator(): Whether two validator names are the same.
+    parse_prefill_chain(): Sessions of a 'prefilled_from' value.
+    prefill_dependent(): Whether two entries of a track build on each other through pre-filling.
     parse_links(), join_links(), with_link(): Read and edit 'same_individual_as' values.
     normalize_tag(), parse_tags(), join_tags(), with_tag(): Read and edit 'tags' values.
     has_qualifier(), with_qualifier(), allowed_qualifier(), qualifier_mark(): Identification qualifiers.
@@ -154,7 +157,7 @@ _VERDICT_COLUMNS = [
 _MODEL_COLUMNS = ["model_rank", "pred", "pred_prob_weighted", *[f"pred_{r}" for r in _RANKS_CSV]]
 
 # Verdict fields that are no judgement of the validator (compared when a pre-filled entry changes)
-_NO_JUDGEMENT_FIELDS = ("validated_at", "val_source", "seconds", "prefilled_from", "prefill_edited")
+_NO_JUDGEMENT_FIELDS = ("validated_at", "val_source", "seconds", "author", "prefilled_from", "prefill_edited")
 
 # Required keys of the session JSON (written by ValidationSession.create())
 _META_KEYS = frozenset({
@@ -176,6 +179,9 @@ _LINK_SEPARATOR = ";"
 
 # Separator of the tags in a 'tags' value
 _TAG_SEPARATOR = ";"
+
+# Separator of the sessions in a 'prefilled_from' chain (nearest source first)
+_CHAIN_SEPARATOR = ";"
 
 
 def safe_validator_name(name: str) -> str:
@@ -264,12 +270,28 @@ class Verdict:
     tags: tuple[str, ...] = ()  # sorted, see parse_tags()
     notes: str = ""
     seconds: float = 0.0  # validation effort (managed by the session)
-    prefilled_from: str | None = None  # stem of the session it was pre-filled from (managed by the session)
+    author: str | None = None  # kept from a pre-filled source until the determination changes
+    prefilled_from: str | None = None  # stems of the sessions it was pre-filled from, nearest first
     prefill_edited: bool = False  # judgement changed by the validator since it was pre-filled
 
     def copy(self) -> Verdict:
         """Return an independent copy (including the lineage dict)."""
         return Verdict(**{**asdict(self), "val": dict(self.val)})
+
+    def prefill_chain(self) -> list[str]:
+        """Return the stems of the sessions it was pre-filled from, nearest first (empty if not pre-filled)."""
+        return parse_prefill_chain(self.prefilled_from)
+
+    @property
+    def prefill_source(self) -> str | None:
+        """Stem of the session it was pre-filled from directly, None if not pre-filled."""
+        chain = self.prefill_chain()
+        return chain[0] if chain else None
+
+    @property
+    def is_untouched_copy(self) -> bool:
+        """Whether it was pre-filled and not changed since: still the entry of its source session."""
+        return self.prefilled_from is not None and not self.prefill_edited
 
     @property
     def not_assessable(self) -> bool:
@@ -289,6 +311,34 @@ class Verdict:
     def morphospecies(self) -> str | None:
         """Return the morphospecies label, None for a false positive or a determination that cannot carry one."""
         return None if self.false_positive else allowed_morphospecies(self.val)
+
+
+def parse_prefill_chain(value: str | None) -> list[str]:
+    """Return the session stems of a 'prefilled_from' value, nearest source first ('B;A' -> ['B', 'A'])."""
+    return [part.strip() for part in str(value).split(_CHAIN_SEPARATOR) if part.strip()] if value else []
+
+
+def prefill_dependent(stem_a: str | None, entry_a: Verdict, stem_b: str | None, entry_b: Verdict) -> bool:
+    """Return whether two entries of a track build on each other through pre-filling (no independent ones).
+
+    One was pre-filled from the other's session (also through further sessions, also once changed), or an
+    untouched copy shares a source with the other entry: it is still that source's entry.
+
+    Args:
+        stem_a: Stem of the session of 'entry_a'.
+        entry_a: Entry of the track in that session.
+        stem_b: Stem of the session of 'entry_b'.
+        entry_b: Entry of the track in that session.
+    """
+    chain_a, chain_b = entry_a.prefill_chain(), entry_b.prefill_chain()
+    if stem_a in chain_b or stem_b in chain_a:
+        return True
+    return (entry_a.is_untouched_copy or entry_b.is_untouched_copy) and bool(set(chain_a) & set(chain_b))
+
+
+def same_validator(a: str | None, b: str | None) -> bool:
+    """Return whether two validator names are the same (ignoring case and surrounding spaces)."""
+    return (a or "").strip().casefold() == (b or "").strip().casefold()
 
 
 def parse_links(value: str | None) -> list[str]:
@@ -759,6 +809,7 @@ class ValidationSession:
                 tags=parse_tags(row.get("tags")),
                 notes=row.get("notes") or "",
                 seconds=float(row.get("seconds_spent") or 0.0),
+                author=row.get("validator") or validator,
                 prefilled_from=row.get("prefilled_from") or None,
                 prefill_edited=str(row.get("prefill_edited") or "").lower() == "true",
             )
@@ -906,10 +957,17 @@ class ValidationSession:
         return [dict(lineage) for lineage in self._recent[:limit]]
 
     def set_verdict(self, key: TrackKey, verdict: Verdict) -> None:
-        """Store a verdict and mark the track validated. 'seconds' and the pre-fill fields are kept by the session."""
+        """Store a verdict and mark the track validated. 'seconds' and the pre-fill fields are kept by the session.
+
+        The first verdict on a track pre-filled without one (links, flags, tags or notes only) is the validator's
+        own determination: the track is no longer marked as pre-filled.
+        """
         previous = self.verdicts.get(key)
+        if previous is not None and not previous.validated and previous.prefilled_from:
+            previous = previous.copy()
+            previous.prefilled_from, previous.prefill_edited = None, False
         verdict.validated = True
-        self._update_prefill(previous, verdict)
+        self._update_provenance(previous, verdict)
         if previous is not None and verdict.prefilled_from and not verdict.prefill_edited:
             verdict.validated_at = previous.validated_at  # confirmed unchanged: still the pre-filled verdict
         verdict.validated_at = verdict.validated_at or now_iso()
@@ -952,7 +1010,7 @@ class ValidationSession:
         pending.validated = False
         pending.validated_at = None
         pending.seconds = entry.seconds if entry is not None else 0.0
-        self._update_prefill(entry, pending)
+        self._update_provenance(entry, pending)
         if entry is not None and entry == pending:
             return False
         self._store(key, pending)
@@ -962,15 +1020,19 @@ class ValidationSession:
     def add_prefilled(self, key: TrackKey, verdict: Verdict, source: str) -> None:
         """Store the verdict or pending entry of an earlier session as the starting point of a track.
 
-        It keeps its time and effort, and counts as edited once the validator changes its judgement.
+        It keeps its time, effort and author, and counts as edited once the validator changes its judgement.
+        Its chain of sources is 'source' followed by the chain of the copied entry; an untouched copy in 'source'
+        is passed on as the entry it copies, so the chain starts at the session where the entry was made.
 
         Args:
             key: Track key.
-            verdict: Entry of the earlier session.
+            verdict: Entry of the earlier session (with its author).
             source: Stem of the earlier session.
         """
         entry = verdict.copy()
-        entry.prefilled_from, entry.prefill_edited = source, False
+        chain = verdict.prefill_chain() if verdict.is_untouched_copy else [source, *verdict.prefill_chain()]
+        entry.prefilled_from = _CHAIN_SEPARATOR.join(dict.fromkeys(chain))
+        entry.prefill_edited = False
         self._store(key, entry)
         self._log("prefilled", key, entry)
         self.unsaved = True
@@ -1164,7 +1226,7 @@ class ValidationSession:
         """Return the full session table (base columns + verdict columns) in queue order."""
         rows = [
             verdict_columns(entry := self.verdicts.get(key), self.derived(key),
-                            self.validator if entry else None, self.seconds_spent(key))
+                            (entry.author or self.validator) if entry else None, self.seconds_spent(key))
             for key in self._keys
         ]
         return self.base.hstack(verdict_frame(rows))
@@ -1205,21 +1267,25 @@ class ValidationSession:
         logger.info("Validated export written: %s", out_path)
         return out_path
 
-    @staticmethod
-    def _update_prefill(previous: Verdict | None, verdict: Verdict) -> None:
-        """Keep the pre-fill source of a track on its new entry, and mark it edited once its judgement changed.
+    def _update_provenance(self, previous: Verdict | None, verdict: Verdict) -> None:
+        """Keep the pre-fill sources and the author of a track on its new entry.
 
-        The session keeps these fields, not the caller: the GUI hands in new verdicts without them (one-click
+        The entry counts as edited once its judgement changed. Its author stays while the determination is the
+        same (notes, tags, flags and links do not change it), else it becomes the session's validator. The
+        session keeps these fields, not the caller: the GUI hands in new verdicts without them (one-click
         verdicts) and stores an entry again after removing it (a withdrawn verdict, which is an edit).
         """
         source = previous.prefilled_from if previous is not None else verdict.prefilled_from
         verdict.prefilled_from = source
         verdict.prefill_edited = source is not None and (
             previous is None or previous.prefill_edited or not _same_judgement(previous, verdict))
+        same = previous is not None and _same_determination(previous, verdict)
+        verdict.author = previous.author if same and previous is not None and previous.author else self.validator
 
     def _store(self, key: TrackKey, verdict: Verdict) -> None:
         """Store a verdict and update the indexes."""
         apply_morphospecies_rule(verdict)
+        verdict.author = verdict.author or self.validator
         previous = self._remove(key)
         self.verdicts[key] = verdict
         # A tag of a track is always listed (also one pre-filled from another session), as is its morphospecies
@@ -1283,6 +1349,8 @@ class ValidationSession:
                 "tags": join_tags(verdict.tags),
                 "notes": verdict.notes.strip() or None,
             })
+            if verdict.author and not same_validator(verdict.author, self.validator):
+                event["author"] = verdict.author  # a determination kept from another validator
             if verdict.prefilled_from:
                 event.update({"prefilled_from": verdict.prefilled_from, "prefill_edited": verdict.prefill_edited})
         self._history.append(event)
@@ -1595,9 +1663,19 @@ def _recent_lineage(verdict: Verdict | None) -> Lineage | None:
 
 
 def _same_judgement(a: Verdict, b: Verdict) -> bool:
-    """Return whether two entries hold the same judgement (ignoring time, effort, name source and pre-fill)."""
+    """Return whether two entries hold the same judgement (ignoring time, effort, name source, author, pre-fill)."""
     first, second = asdict(a), asdict(b)
     return all(first[name] == second[name] for name in first if name not in _NO_JUDGEMENT_FIELDS)
+
+
+def _same_determination(a: Verdict, b: Verdict) -> bool:
+    """Return whether two entries hold the same determination: verdict given or not, false positive, the taxon
+    names and morphospecies ('indet.' as empty), qualifier and sex (a change makes the validator its author)."""
+    def names(verdict: Verdict) -> dict[str, str | None]:
+        return {rank: name for rank, name in verdict.val.items() if name not in (None, "", INDET_LABEL)}
+
+    return names(a) == names(b) and ((a.validated, a.false_positive, a.qualifier, a.sex)
+                                     == (b.validated, b.false_positive, b.qualifier, b.sex))
 
 
 def _read_meta(json_path: Path) -> dict[str, Any]:

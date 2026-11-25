@@ -785,7 +785,7 @@ class RowStatus(NamedTuple):
         individual: Track ID naming the individual, None without links.
         n_individual: Tracks of that individual (0 without links).
         link_candidate: An earlier or later track of the queue could be linked (neither a false positive).
-        prefilled_from: Stem of the session the track's entry was pre-filled from, or None.
+        prefilled_from: Stem of the session the track's entry was pre-filled from directly, or None.
         prefill_edited: The pre-filled entry was changed since.
         tags: Tags of the track.
         notes: Notes of the track.
@@ -793,6 +793,7 @@ class RowStatus(NamedTuple):
             validated or nothing is determined.
         lineage: Determined names per VALIDATION_RANKS (None where indet.) and the morphospecies label (or None),
             empty if 'determination' is None.
+        author: Validator who made the determination if not the session's validator (pre-filled), else None.
     """
     verdict: str | None = None
     low_quality: bool = False
@@ -807,6 +808,7 @@ class RowStatus(NamedTuple):
     notes: str = ""
     determination: str | None = None
     lineage: tuple[str | None, ...] = ()
+    author: str | None = None
 
 
 def parse_search(query: str) -> list[tuple[str | None, str]]:
@@ -1115,6 +1117,7 @@ class TrackListModel(QAbstractListModel):
                     + ("\nLow image quality" if status.low_quality else "")
                     + (f"\nTags: {', '.join(status.tags)}" if status.tags else "")
                     + (f"\nNotes: {status.notes}" if status.notes else "")
+                    + (f"\nDetermined by {status.author}" if status.author else "")
                     + (f"\nPre-filled from {status.prefilled_from}{' (edited)' if status.prefill_edited else ''}"
                        if status.prefilled_from else "")
                     + (f"\n\n{link_tip}" if link_tip else ""))

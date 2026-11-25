@@ -508,25 +508,35 @@ Every session is identified by its validator and its start time (`<started>` = `
 Each session keeps its own track selection and subsample, so a run can be split between validators
 (e.g. one expert for Syrphidae, another for bees) or validated in parts (e.g. one month per session).
 Validate the same tracks in two sessions only on purpose: `Statistics` compares them as a re-check of
-the same validator or as agreement between validators.
+the same validator or as agreement between validators. Each session only counts its own validator's
+determinations, and tracks where one session's entry came from the other's by pre-filling are left out,
+also once changed. For a re-check of your own consistency, start a session without pre-fill.
 
 - **Splitting one design** - create one session as a template, then start each part with
   `Copy settings` and add only a taxa filter, at the rank of the strata. With the same strata and
   seed, every part samples exactly the tracks the whole design would have sampled for its taxa.
-- **Pre-filling a new session** - pick sessions in `Pre-fill new session from:` above `Start new validation
-  session` to start with your verdicts, links, flags, tags and notes of those sessions (the latest wins)
-  on the tracks the new session samples. The sample itself stays the same, and a blind session can only
-  be pre-filled from blind sessions. For example, link the individuals of a whole run in one session,
-  then start subsamples with the links in place, or take a larger subsample with the same strata and
-  seed: it contains the smaller one, whose verdicts arrive pre-filled. Pre-filled tracks are marked
-  (filter `Pre-filled`) and stay validated, a changed one counts as edited. The sessions table names the
-  sources of a pre-filled session (`Pre-filled from`).
+- **Pre-filling a new session** - pick sessions of any validator in `Pre-fill new session from:` above
+  `Start new validation session` to start with the verdicts, links, flags, tags and notes of those sessions
+  (the latest wins, the count next to it says on how many tracks they disagree) on the tracks the new
+  session samples. The sample itself stays the same, and a blind session can only be pre-filled from blind
+  sessions. For example, one person links and checks a whole run, then experts get subsamples of their taxa
+  with everything in place, or you take a larger subsample with the same strata and seed: it contains the
+  smaller one, whose verdicts arrive pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay
+  validated; once you change anything on one, it counts as edited. A track pre-filled without a verdict
+  (only links, flags, tags or notes) becomes your own with your first verdict and is no longer marked.
+  A determination keeps the validator who made it (the `validator` column, *determined by* on the
+  validation page) until someone changes it; notes, tags, flags and links do not change it. The sessions
+  table names the sources of a pre-filled session (`Pre-filled from`), and the morphospecies names of the
+  sources are added to the new session's list. Morphospecies names are plain text: validators of one run
+  should agree on them.
 - **One validated CSV** - select the sessions with Ctrl- or Shift-click and press `Export validated CSV`.
   The dialog lists them by start time, latest first: a track validated in several sessions gets the
   verdict of the highest one (*priority*, move a session up to let it win, e.g. an expert's session
   over an overview session), or the deepest taxon all its sessions agree on (*lowest common ancestor*,
   a track marked *not an arthropod* in one session and determined in another becomes not determinable).
-  Links, flags, tags and notes always come from the highest session. Sessions of a run processed again are refused.
+  Links, flags, tags and notes always come from the highest session. A track a session took over by
+  pre-filling is no second opinion on its source, also once changed (see below). Sessions of a run
+  processed again are refused.
   With one session selected, the button writes the same file as on the validation page.
 
 ``` text
@@ -538,8 +548,9 @@ the same validator or as agreement between validators.
 ```
 
 The CSV adds `validation_session` (the session(s) of the verdict), `validation_n_sessions` (how many
-sessions validated the track) and `validation_conflict` (how their verdicts differ: `different_depth`,
-`different_taxa` or `false_positive_disputed`). Before analyzing it:
+independent verdicts the track has, a revision counts with its source) and `validation_conflict` (how they
+differ: `different_depth`, `different_taxa` or `false_positive_disputed`). `validator` names who made each
+determination. Before analyzing it:
 
 - Report the statistics of each session, they are not pooled. `stratum_id` and `stratum_n_population`
   belong to the session in `validation_session`.
@@ -550,9 +561,11 @@ sessions validated the track) and `validation_conflict` (how their verdicts diff
   `validation_session` tell them apart.
 - The CSV is a snapshot of the sessions at the moment of the export: verdicts added or changed later
   are only included after exporting again.
-- A pre-filled verdict that was not changed counts as the verdict of its source session when both are
-  exported together. A track reset in one session has no verdict there, so another session's verdict
-  applies to it.
+- Pre-filled tracks: an untouched one is still the entry of the session it came from, so that session's
+  current entry is used if it is in the export. A changed one builds on that entry: the session order picks
+  one of the two, never a conflict. Two sessions that each changed the same pre-filled entry differently are
+  a conflict. A track reset in one session, or whose verdict was taken back, has no verdict there, so
+  another session's verdict applies to it.
 - Use the same validator name in every session of one person: the `validator` column and
   `provenance.json` name each person by it, so two spellings look like two validators.
 

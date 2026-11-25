@@ -26,6 +26,7 @@ Functions:
     n_low_quality(), n_different_taxa_in_crops(), n_different_taxa_in_track(): Counts of the not-assessable
         tracks.
     n_uncertain(): Count of the uncertain (inc.) determinations.
+    n_by_other_validators(): Validated tracks determined by another validator (pre-filled).
     n_individuals(): Distinct individuals among validated tracks.
     progress_by_stratum(): Validated vs. sampled tracks per stratum.
     unvalidated_strata(): Sampled strata without a validated track.
@@ -68,9 +69,12 @@ from insectdetect_post.validation_session import (
     MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE,
     MULTIPLE_INDIVIDUALS_TYPES,
     VERDICT_TYPES,
+    Verdict,
     has_qualifier,
     individual_groups,
     parse_links,
+    prefill_dependent,
+    same_validator,
 )
 from insectdetect_post.validation_taxonomy import INDET_LABEL, VALIDATION_RANKS, ranks_up_to
 
@@ -125,8 +129,8 @@ STATS_COLUMN_DESCRIPTIONS = {
     "n_not_assessable": "Tracks with low image quality or different taxa (in the crops or along the track); in the "
                         "other counts only if the export settings include them",
     "n_human": "Tracks the validator determined as this taxon (recall denominator)",
-    "n_shared": "Tracks both sessions validated independently, i.e. not pre-filled from the other session "
-                "(at a rank: both named a taxon there)",
+    "n_shared": "Tracks both sessions determined independently: their own determinations, not taken over from "
+                "each other by pre-filling (at a rank: both named a taxon there)",
     "share": "Share of the validated tracks: n_tracks / n_validated",
     "share_weighted": "Share estimated for the tracks of the sampled strata: "
                       "every stratum with validated tracks counts with its population size",
@@ -612,8 +616,10 @@ def compare_sessions(
 ) -> pl.DataFrame:
     """Return the agreement of a session with every other session of the run.
 
-    Tracks one session pre-filled from the other are left out of their comparison, also once edited: the
-    validator saw the other session's entry, so the two are no independent assessments.
+    Each session counts only the determinations its validator made (the 'validator' column names the author; a
+    pre-filled determination of another validator is not theirs). Tracks whose entries build on each other through
+    pre-filling (prefill_dependent(): one pre-filled from the other's session, also through further sessions and
+    once changed, or an untouched copy of a shared source) are left out: they are no independent assessments.
 
     Args:
         frame: Session table.
@@ -626,18 +632,41 @@ def compare_sessions(
         'other_session, comparison, level, n_shared, n_agree, share_agree, kappa, kappa_ci_low,
         kappa_ci_high'; 'comparison' tells another validator from the same one (test-retest).
     """
-    def independent(table: pl.DataFrame, source: str | None) -> pl.DataFrame:
-        if source is None or "prefilled_from" not in table.columns:
+    def own(table: pl.DataFrame, author: str) -> pl.DataFrame:
+        """Rows of 'table' with a determination of 'author'."""
+        if "validator" not in table.columns:
             return table
-        return table.filter(pl.col("prefilled_from").fill_null("") != source)
+        names = [name for name in table["validator"].drop_nulls().unique().to_list() if same_validator(name, author)]
+        return table.filter(pl.col("validator").is_in(names))
+
+    def pre_fill(table: pl.DataFrame) -> dict[tuple, Verdict]:
+        """Pre-fill fields of the rows of 'table' by track key (prefill_dependent() reads only these)."""
+        if "prefilled_from" not in table.columns:
+            return {}
+        return {tuple(row[c] for c in TRACK_KEY_COLUMNS): Verdict(prefilled_from=row["prefilled_from"],
+                                                                  prefill_edited=bool(row["prefill_edited"]))
+                for row in table.select(*TRACK_KEY_COLUMNS, "prefilled_from", "prefill_edited").to_dicts()}
+
+    def independent(table_a: pl.DataFrame, table_b: pl.DataFrame,
+                    other_stem: str) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Both tables without the tracks whose entries build on each other through pre-filling."""
+        entries_a, entries_b = pre_fill(table_a), pre_fill(table_b)
+        dependent = [key for key in entries_a.keys() & entries_b.keys()
+                     if prefill_dependent(stem, entries_a[key], other_stem, entries_b[key])]
+        if not dependent:
+            return table_a, table_b
+        drop = pl.DataFrame(dependent, schema=dict.fromkeys(TRACK_KEY_COLUMNS, pl.String), orient="row")
+        return (table_a.join(drop, on=TRACK_KEY_COLUMNS, how="anti"),
+                table_b.join(drop, on=TRACK_KEY_COLUMNS, how="anti"))
 
     columns = ["other_session", "comparison", "level", "n_shared", "n_agree", "share_agree", "kappa",
                "kappa_ci_low", "kappa_ci_high"]
     rows = [
-        inter_validator_agreement(independent(frame, other_stem), independent(other_frame, stem),
+        inter_validator_agreement(*independent(own(frame, validator), own(other_frame, other_validator), other_stem),
                                   model_rank).with_columns(
             pl.lit(other_stem).alias("other_session"),
-            pl.lit("same validator (test-retest)" if other_validator == validator else "other validator")
+            pl.lit("same validator (test-retest)" if same_validator(other_validator, validator)
+                   else "other validator")
             .alias("comparison"),
         ).select(columns)
         for other_validator, other_stem, other_frame in others
@@ -715,8 +744,21 @@ def effort_by_taxon(frame: pl.DataFrame, rank: str) -> pl.DataFrame:
     )
 
 
-def session_summary(frame: pl.DataFrame) -> dict[str, Any]:
-    """Return the key figures of a session: sample, verdict counts, flags and validation effort."""
+def n_by_other_validators(frame: pl.DataFrame, validator: str | None) -> int:
+    """Return the validated tracks whose determination another validator made (pre-filled, unchanged since)."""
+    if validator is None or "validator" not in frame.columns:
+        return 0
+    authors = frame.filter(pl.col("validated"))["validator"].drop_nulls().to_list()
+    return sum(1 for author in authors if not same_validator(author, validator))
+
+
+def session_summary(frame: pl.DataFrame, validator: str | None = None) -> dict[str, Any]:
+    """Return the key figures of a session: sample, verdict counts, flags and validation effort.
+
+    Args:
+        frame: Session table.
+        validator: Validator of the session (counts the determinations of other validators).
+    """
     validated = frame.filter(pl.col("validated"))
     effort = effort_summary(frame).row(0, named=True)
     prefilled = validated.filter(pl.col("prefilled_from").is_not_null()) if "prefilled_from" in frame.columns else None
@@ -725,6 +767,7 @@ def session_summary(frame: pl.DataFrame) -> dict[str, Any]:
         "n_validated": validated.height,
         "n_prefilled": prefilled.height if prefilled is not None else 0,
         "n_prefill_edited": prefilled.filter(pl.col("prefill_edited")).height if prefilled is not None else 0,
+        "n_by_other_validators": n_by_other_validators(frame, validator),
         "n_false_positive": validated.filter(pl.col("verdict") == "false_positive").height,
         "n_individuals": n_individuals(frame),
         "n_low_quality": n_low_quality(frame),
@@ -809,7 +852,7 @@ def export_stats(
         "session": dict(info or {}),
         "settings": {"include_not_assessable": include_not_assessable, "include_uncertain": include_uncertain,
                      "taxon_rank": taxon_rank, "prob_edges": list(prob_edges)},
-        "figures": session_summary(frame),
+        "figures": session_summary(frame, (info or {}).get("validator")),
         "columns": columns,
     }
 

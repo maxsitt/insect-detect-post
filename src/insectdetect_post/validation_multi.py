@@ -12,15 +12,27 @@ the verdict of the first of them ('priority'), or the deepest taxon all of them 
 first session either way. The export copies the session files into its folder first and reads them from
 there, so the folder holds the exact input of its CSV.
 
-A new session can be pre-filled with the validator's own entries of earlier sessions (a blind session only
-from blind ones) on the tracks it samples, by the same priority rule, latest session first. Same-individual
-links become every earlier track of the individual. An entry pre-filled from one of the given sessions and
-not edited since counts as its source wherever verdicts are chosen, so it is never a second verdict.
+A new session can be pre-filled with the entries of earlier sessions of any validator (a blind session only
+from blind ones) on the tracks it samples, by the same priority rule, latest session first. A determination
+keeps its author (the 'validator' column) until it is changed. Same-individual links become every earlier
+track of the individual.
+
+Pre-filled entries are no independent opinions, wherever verdicts are chosen:
+- An untouched copy (pre-filled, not changed since) is still the entry of the session it was made in (the
+  first one of its chain 'prefilled_from'): it is left out if that session is given, whose current entry applies
+  (also none).
+- An entry changed in any way builds on the entry it was pre-filled with (prefill_dependent()): going through
+  the verdicts in priority order, each one is kept unless it builds on one already kept, so a revision and its
+  source never conflict and the priority order decides between them. The first kept verdict is chosen; conflicts
+  and the lowest common ancestor compare the kept ones, which are independent (also two revisions of one source).
+- A track pre-filled without a verdict becomes the validator's own determination with its first verdict
+  (ValidationSession.set_verdict()).
 
 Classes:
     SelectedVerdict: The verdict chosen for one track, with the sessions it comes from.
     VerdictSelection: One verdict per track of several sessions.
     MultiExport: Paths and counts of a multi-session export.
+    PrefillCounts: Tracks a selection pre-fills.
 
 Functions:
     select_verdicts(): One verdict per track from sessions in priority order.
@@ -39,7 +51,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import polars as pl
 
@@ -61,6 +73,7 @@ from insectdetect_post.validation_session import (
     join_links,
     now_iso,
     parse_links,
+    prefill_dependent,
     session_files,
     sort_tracks_chronologically,
     source_csv_changed,
@@ -106,7 +119,7 @@ class SelectedVerdict:
         verdict: Exported verdict (a copy; a consensus under 'lowest_common_ancestor').
         session: Session of everything but a consensus determination (the first with a verdict).
         contributors: Sessions the determination comes from, in priority order.
-        candidates: '(session, verdict)' of every session that validated the track, in priority order.
+        candidates: '(session, verdict)' of the independent verdicts, in priority order (see select_verdicts()).
         conflict: How the candidates differ (see VALIDATION_CONFLICTS), None if they agree.
     """
     verdict: Verdict
@@ -114,6 +127,14 @@ class SelectedVerdict:
     contributors: list[ValidationSession]
     candidates: list[tuple[ValidationSession, Verdict]] = field(default_factory=list)
     conflict: str | None = None
+
+    @property
+    def authors(self) -> list[str]:
+        """Return the validators who made the exported determination, each once, in priority order."""
+        if not self.candidates:
+            return [self.verdict.author or self.session.validator]
+        return list(dict.fromkeys(verdict.author or session.validator for session, verdict in self.candidates
+                                  if session in self.contributors))
 
 
 @dataclass
@@ -150,11 +171,26 @@ class MultiExport:
     taxonomy_differs: bool
 
 
+class PrefillCounts(NamedTuple):
+    """Tracks a selection pre-fills (see prefill_counts()).
+
+    Attributes:
+        n_validated: Tracks pre-filled with a verdict.
+        n_pending: Tracks pre-filled with links, flags, tags or notes only.
+        n_conflicting: Tracks of 'n_validated' with different verdicts in the sources (the first source's is used).
+    """
+    n_validated: int
+    n_pending: int
+    n_conflicting: int
+
+
 def select_verdicts(sessions: Sequence[ValidationSession], rule: str = CONFLICT_RULE_PRIORITY) -> VerdictSelection:
     """Return one verdict per track from sessions in priority order (the first session wins).
 
     A validated verdict wins over a pending entry (links, flags, tags or notes without a verdict), which is taken
-    from the first session that has one. Links to a track whose chosen verdict is a false positive are removed.
+    from the first session that has one. Pre-filled entries count as described in the module docstring (entries
+    that build on each other are one opinion). Links to a track whose chosen verdict is a false positive are
+    removed.
 
     Args:
         sessions: Sessions of one run, highest priority first.
@@ -170,7 +206,11 @@ def select_verdicts(sessions: Sequence[ValidationSession], rule: str = CONFLICT_
         raise ValueError(f"Unknown conflict rule '{rule}' (one of {', '.join(CONFLICT_RULES)})")
     chosen: dict[TrackKey, SelectedVerdict] = {}
     for key, entries in _entries_by_key(sessions).items():
-        candidates = [(session, entry) for session, entry in entries if entry.validated]
+        candidates: list[tuple[ValidationSession, Verdict]] = []
+        for session, entry in entries:
+            if entry.validated and not any(prefill_dependent(session.stem, entry, other.stem, kept)
+                                           for other, kept in candidates):
+                candidates.append((session, entry))
         if not candidates:
             session, entry = entries[0]
             chosen[key] = SelectedVerdict(entry.copy(), session, [session])
@@ -271,45 +311,44 @@ def export_validated_sessions(
     return MultiExport(folder, csv_path, counts, taxonomy_differs)
 
 
-def prefill_sources(infos: Sequence[dict[str, Any]], validator: str, blind: bool,
+def prefill_sources(infos: Sequence[dict[str, Any]], blind: bool,
                     final_provenance: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Return the sessions a new session can be pre-filled from, latest start first.
 
-    Sessions of the same validator (ignoring case and surrounding spaces) whose run has not changed since they
-    started; a blind new session takes only blind sessions, whose verdicts were made without the model's
-    prediction.
+    Sessions of any validator whose run has not changed since they started; a blind new session takes only blind
+    sessions, whose verdicts were made without the model's prediction.
 
     Args:
         infos: list_sessions() entries of the run.
-        validator: Validator of the new session.
         blind: Whether the new session is blind.
         final_provenance: 'final_provenance' of the opened run.
 
     Returns:
         The eligible list_sessions() entries.
     """
-    name = validator.strip().casefold()
-    eligible = [info for info in infos if str(info["validator"]).strip().casefold() == name
-                and not source_csv_changed(info, final_provenance) and (info["blind"] or not blind)]
+    eligible = [info for info in infos
+                if not source_csv_changed(info, final_provenance) and (info["blind"] or not blind)]
     return sorted(eligible, key=lambda info: str(info["started"]), reverse=True)
 
 
-def prefill_counts(selection: VerdictSelection, keys: Iterable[TrackKey]) -> tuple[int, int]:
-    """Return how many of 'keys' a selection pre-fills with a verdict, and with links, flags, tags or notes only."""
-    entries = [sel.verdict for key in keys if (sel := selection.verdicts.get(key)) is not None]
-    n_validated = sum(1 for entry in entries if entry.validated)
-    return n_validated, len(entries) - n_validated
+def prefill_counts(selection: VerdictSelection, keys: Iterable[TrackKey]) -> PrefillCounts:
+    """Return how many of 'keys' a selection pre-fills."""
+    chosen = [sel for key in keys if (sel := selection.verdicts.get(key)) is not None]
+    n_validated = sum(1 for sel in chosen if sel.verdict.validated)
+    return PrefillCounts(n_validated, len(chosen) - n_validated,
+                         sum(1 for sel in chosen if sel.conflict is not None))
 
 
 def prefill_session(session: ValidationSession, sources: Sequence[ValidationSession],
-                    run: ValidationRun) -> tuple[int, int]:
+                    run: ValidationRun) -> PrefillCounts:
     """Pre-fill a new session with the entries of earlier sessions on its sampled tracks.
 
     Each sampled track takes the entry of the latest source that has one (see select_verdicts(), a verdict
-    before links, flags, tags or notes alone), with its time and effort. Its same-individual links are replaced by
-    every earlier track of the individual, which the links of the chosen entries form together (also those of
-    tracks outside the new sample), so that a chain through a track the new sample does not contain stays one
-    individual. Tracks outside the new sample are not added: the sample stays the one the session was drawn with.
+    before links, flags, tags or notes alone), with its time, effort and author. Its same-individual links are
+    replaced by every earlier track of the individual, which the links of the chosen entries form together (also
+    those of tracks outside the new sample), so that a chain through a track the new sample does not contain stays
+    one individual. Tracks outside the new sample are not added: the sample stays the one the session was drawn
+    with. The free-text taxa and the morphospecies lists of the sources are added to the session's.
 
     Args:
         session: New session (not validated yet).
@@ -317,7 +356,7 @@ def prefill_session(session: ValidationSession, sources: Sequence[ValidationSess
         run: Opened run (start times of the tracks).
 
     Returns:
-        The tracks pre-filled with a verdict, and with links, flags, tags or notes only.
+        The tracks pre-filled (see prefill_counts()).
     """
     selection = select_verdicts(sources)
     earlier = _earlier_tracks(selection, run)
@@ -335,17 +374,20 @@ def prefill_session(session: ValidationSession, sources: Sequence[ValidationSess
     for source in sources:
         for entry in source.meta["custom_taxa"]:
             session.add_custom_taxon(entry["rank"], entry)
-    n_validated, n_pending = prefill_counts(selection, queue)
-    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict, %d with links, flags, tags or notes",
-                len(sources), n_validated, n_pending)
-    return n_validated, n_pending
+        for entry in source.meta["morphospecies"]:
+            session.add_morphospecies(entry["genus"], entry["name"])
+    counts = prefill_counts(selection, queue)
+    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict (%d with different verdicts in the "
+                "sources), %d with links, flags, tags or notes", len(sources), counts.n_validated,
+                counts.n_conflicting, counts.n_pending)
+    return counts
 
 
 def _entries_by_key(sessions: Sequence[ValidationSession]) -> dict[TrackKey, list[tuple[ValidationSession, Verdict]]]:
     """Return the stored entries (validated or pending) of every track, in session priority order.
 
-    An entry pre-filled from one of the given sessions and not edited since is left out: it counts as its source,
-    whose current entry applies (also none, if the source no longer has one).
+    An untouched copy is left out if the session it was made in is given: it is that session's entry, whose
+    current entry applies (also none, if the session no longer has one).
     """
     stems = {session.stem for session in sessions}
     entries: dict[TrackKey, list[tuple[ValidationSession, Verdict]]] = {}
@@ -353,7 +395,7 @@ def _entries_by_key(sessions: Sequence[ValidationSession]) -> dict[TrackKey, lis
         queue = session.keys()
         for key in queue:
             entry = session.verdict(key)
-            if entry is None or (entry.prefilled_from in stems and not entry.prefill_edited):
+            if entry is None or (entry.is_untouched_copy and entry.prefill_source in stems):
                 continue
             entries.setdefault(key, []).append((session, entry))
     return entries
@@ -474,8 +516,7 @@ def _export_frame(sessions: Sequence[ValidationSession],
             stems, n_sessions, conflict = [session.stem], 0, None
         else:
             derived = derive_verdict(session.model_lineage(key), sel.verdict, session.model_rank)
-            validators = _JOIN_SEPARATOR.join(dict.fromkeys(s.validator for s in sel.contributors))
-            row = verdict_columns(sel.verdict, derived, validators, session.seconds_spent(key))
+            row = verdict_columns(sel.verdict, derived, _JOIN_SEPARATOR.join(sel.authors), session.seconds_spent(key))
             stems, n_sessions, conflict = [s.stem for s in sel.contributors], len(sel.candidates), sel.conflict
         rows.append({
             **dict(zip(TRACK_KEY_COLUMNS, key, strict=True)),
@@ -517,7 +558,7 @@ def _conflicts_frame(run: ValidationRun, selection: VerdictSelection) -> pl.Data
                 "validation_session": session.stem,
                 "used": session in sel.contributors,
                 "blind": session.blind,
-                **verdict_columns(verdict, derived, session.validator, session.seconds_spent(key)),
+                **verdict_columns(verdict, derived, verdict.author or session.validator, session.seconds_spent(key)),
             })
     schema = {**dict.fromkeys(TRACK_KEY_COLUMNS, pl.String), "validation_conflict": pl.String,
               "validation_session": pl.String, "used": pl.Boolean, "blind": pl.Boolean, **verdict_frame([]).schema}

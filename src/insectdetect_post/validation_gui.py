@@ -102,6 +102,7 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QSplitter,
     QStackedWidget,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -228,6 +229,7 @@ from insectdetect_post.validation_session import (
     normalize_tag,
     parse_links,
     qualifier_mark,
+    same_validator,
     session_files,
     sort_tracks_chronologically,
     source_csv_changed,
@@ -244,6 +246,7 @@ from insectdetect_post.validation_stats import (
     export_stats,
     is_stratified,
     linked_track_conflicts,
+    n_by_other_validators,
     n_different_taxa_in_crops,
     n_different_taxa_in_track,
     n_individuals,
@@ -521,7 +524,8 @@ genus determined, type a new morphospecies name (e.g. &ldquo;red-tailed&rdquo;) 
 genus: the species becomes <i>indet.</i> and the track reads &ldquo;<i>Bombus</i> sp. red-tailed&rdquo;.
 Clear the field to remove it from the track. <b>&#10000;</b> lists every morphospecies of this session with its
 tracks: rename one on all of them (an existing name of the genus merges both) or delete it from the list and its
-tracks (genus is kept, species stays <i>indet.</i>).</td></tr>
+tracks (genus is kept, species stays <i>indet.</i>). Names are shared with sessions pre-filled from this one:
+if several validators work on a run, agree on the names.</td></tr>
 <tr><td><b>Not an arthropod (F)</b></td>
 <td>A false detection: background, plant part, shadow. Press again to take it back.</td></tr>
 <tr><td><b>Not determinable (U)</b></td>
@@ -601,7 +605,11 @@ you are asked whether to link all of them or only those within this window. Once
 <p><i>Statistics</i> compares the model&rsquo;s predictions with your determinations - accuracy per rank, per
 predicted taxon and per probability range - and exports the tables as CSV files. <i>Export validated CSV</i>
 writes one CSV with every track of the run, your verdicts and determinations, and one combined taxon per track for
-further analysis: your determination for a validated track, otherwise the model prediction.</p>
+further analysis: your determination for a validated track, otherwise the model prediction. A determination
+pre-filled from another validator stays theirs until you change it (notes, tags, flags and links don&rsquo;t
+count). A track pre-filled without a verdict becomes yours with your first verdict. The comparison with other
+sessions only counts your own determinations and leaves out tracks your entry took over from the other session
+by pre-filling, also once changed.</p>
 """
 
 _SHORTCUTS_HTML = f"""
@@ -1047,22 +1055,24 @@ class SetupPage(QWidget):
         layout.addWidget(self.sampling_box)
         layout.addStretch(1)
 
-        # Pre-fill from earlier sessions of the validator (shown when there are some)
+        # Pre-fill from earlier sessions of any validator (shown when there are some)
         self.prefill_widget = QWidget()
         prefill_row = QHBoxLayout(self.prefill_widget)
         prefill_row.setContentsMargins(6, 0, 6, 0)
-        prefill_tooltip = ("Start the new session with your verdicts, links, flags, tags and "
-                           "notes of the selected earlier sessions on the tracks it samples. "
+        prefill_tooltip = ("Start the new session with the verdicts, links, flags, tags and notes of the selected "
+                           "earlier sessions on the tracks it samples; a track validated in several of them gets "
+                           "the latest session's. A determination keeps its validator until you change it. "
                            "A blind session can only be pre-filled from blind sessions.")
         prefill_title = QLabel("Pre-fill new session from:")
         prefill_title.setToolTip(prefill_tooltip)
         prefill_row.addWidget(prefill_title)
         self.prefill_sources_param = MultiComboParameter[str]("prefill_sources")
         self.prefill_sources_param.combo.set_maximum_display_items(0)  # show every selected session
+        self.prefill_sources_param.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.prefill_sources_param.set_placeholder("No pre-fill sessions selected")
         self.prefill_sources_param.setToolTip(prefill_tooltip)
         self.prefill_sources_param.value_changed.connect(lambda _: self._update_prefill_count())
-        prefill_row.addWidget(self.prefill_sources_param, 1)
+        prefill_row.addWidget(self.prefill_sources_param)
         self.prefill_count_label = QLabel("")
         self.prefill_count_label.setWordWrap(True)
         prefill_row.addWidget(self.prefill_count_label, 1)
@@ -1100,7 +1110,6 @@ class SetupPage(QWidget):
         self.run_param.value_changed.connect(self._on_run_path_change)
         # React per keystroke (value_changed fires only when editing is finished)
         self.validator_param.text.textChanged.connect(lambda _: self._update_start_state())
-        self.validator_param.text.textChanged.connect(lambda _: self._refresh_prefill_sources())
         self.blind_param.value_changed.connect(lambda _: self._refresh_prefill_sources())
         self.filter_form.parameter_changed.connect(lambda _: self._preview_timer.start())
         self.sampling_form.parameter_changed.connect(lambda _: self._preview_timer.start())
@@ -1886,12 +1895,17 @@ class SetupPage(QWidget):
         """List the sessions the new session can be pre-filled from; hide the row without any."""
         if self.run is None:
             return
-        eligible = prefill_sources(list(self._sessions.values()), self._validator_name(),
-                                   bool(self.blind_param.value()), self.run.final_provenance)
+        eligible = prefill_sources(list(self._sessions.values()), bool(self.blind_param.value()),
+                                   self.run.final_provenance)
         items = {_fmt_prefill_source(info): str(info["csv_path"]) for info in eligible}
         if list(items.values()) != [value for _, value in self.prefill_sources_param.items()]:
             self.prefill_sources_param.set_items(items)
             self.prefill_sources_param.set_value([])
+            # The popup is as wide as the combo, which fits the longest text but not the check box in front
+            combo = self.prefill_sources_param.combo
+            style = combo.style()
+            combo.setMinimumWidth(combo.sizeHint().width() + style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+                                  + style.pixelMetric(QStyle.PixelMetric.PM_CheckBoxLabelSpacing))
         self.prefill_widget.setVisible(bool(items))
         self._update_prefill_count()
 
@@ -1923,10 +1937,12 @@ class SetupPage(QWidget):
         paths = tuple(str(source.csv_path) for source in sources)
         if self._prefill_selection is None or self._prefill_selection[0] != paths:
             self._prefill_selection = (paths, select_verdicts(sources))
-        n_validated, n_pending = prefill_counts(self._prefill_selection[1], self._preview_keys)
+        counts = prefill_counts(self._prefill_selection[1], self._preview_keys)
         self.prefill_count_label.setText(
-            f"Pre-fills {n_validated} of the {len(self._preview_keys)} sampled tracks with a verdict"
-            + (f" and {n_pending} with links, flags, tags or notes only" if n_pending else "") + ".")
+            f"Pre-fills {counts.n_validated} of the {len(self._preview_keys)} sampled tracks with a verdict"
+            + (f" and {counts.n_pending} with links, flags, tags or notes only" if counts.n_pending else "") + "."
+            + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} different "
+               "verdicts in the selected sessions: the latest session's is used." if counts.n_conflicting else ""))
 
     def _starting_tags(self) -> list[str]:
         """Return the tag list of a new session: the run's last updated session's, else the last one used."""
@@ -2507,6 +2523,7 @@ class VerdictPanel(QWidget):
         self._tags: list[str] = []  # tag list of the session, see set_tags()
         self._morphospecies_names: Callable[[str], list[str]] = lambda _genus: []  # morphospecies of a genus
         self._prefill_note = ""  # where the shown track's entry was pre-filled from, see set_prefill_note()
+        self._author: str | None = None  # who determined it if not the session's validator, see set_prefill_note()
         self._batch_counts = (0, 0)
         self._batch_link: tuple[bool, str] | None = None  # link button for a selection, see set_batch_link()
         self._create_ui()
@@ -3295,13 +3312,15 @@ class VerdictPanel(QWidget):
         self.morph_combo.set_choices(names, None)
         self.morph_combo.set_text(name or "")
 
-    def set_prefill_note(self, note: str) -> None:
-        """Show where the shown track's entry was pre-filled from (empty: not pre-filled)."""
-        self._prefill_note = note
+    def set_prefill_note(self, note: str, author: str | None = None) -> None:
+        """Show where the shown track's entry was pre-filled from (empty: not pre-filled) and who determined it
+        (None: the session's validator)."""
+        self._prefill_note, self._author = note, author
         self._render_status()
 
     def _render_status(self) -> None:
-        """Show what the buttons and fields do not: verdict type, agreement, qualifier mark, link conflict, pre-fill."""
+        """Show what the buttons and fields do not: verdict type, agreement, qualifier mark, author, link conflict,
+        pre-fill."""
         verdict_type, agree_rank, lowest = derive_verdict(self._model, self._verdict, self._model_rank)
         prefill = f" · <i>{self._prefill_note}</i>" if self._prefill_note else ""
         if not self._verdict.validated:
@@ -3318,6 +3337,8 @@ class VerdictPanel(QWidget):
             # Qualifier mark of the rank it applies to
             if mark := qualifier_mark(self._verdict.qualifier, lowest):
                 text += f" (<b>{mark}</b>)"
+        if self._author:
+            text += f" · determined by {html.escape(self._author)}"
         conflict = self._link_conflict() if self._link_allowed() else None
         if conflict:
             text += (f" · <b style='color:{COLOR_VERDICT['corrected']}'>⚠ ID {conflict[0]} determined as "
@@ -4415,12 +4436,19 @@ class ValidationPage(QWidget):
         self.back_requested.emit()
 
     def _show_prefill_note(self, key: TrackKey) -> None:
-        """Tell the verdict panel where the track's entry was pre-filled from (kept by the session, not the panel)."""
+        """Tell the verdict panel where the track's entry was pre-filled from and who determined it (kept by the
+        session, not the panel)."""
         entry = self.session.verdict(key) if self.session is not None else None
         note = ""
-        if entry is not None and entry.prefilled_from:
-            note = f"pre-filled from {entry.prefilled_from}" + (" (edited)" if entry.prefill_edited else "")
-        self.verdict_panel.set_prefill_note(note)
+        if entry is not None and entry.prefill_source:
+            note = f"pre-filled from {entry.prefill_source}" + (" (edited)" if entry.prefill_edited else "")
+        self.verdict_panel.set_prefill_note(note, self._other_author(entry) if entry is not None else None)
+
+    def _other_author(self, entry: Verdict) -> str | None:
+        """Return the validator who made a validated entry's determination, if not the session's validator."""
+        if self.session is None or not entry.validated or same_validator(entry.author, self.session.validator):
+            return None
+        return entry.author
 
     def _status_of(self, key: TrackKey) -> RowStatus:
         """Return the RowStatus of a track for the track list."""
@@ -4438,7 +4466,7 @@ class ValidationPage(QWidget):
             return RowStatus(None, verdict.image_quality == "low",
                              has_qualifier(verdict.qualifier, ID_QUALIFIER_INC),
                              verdict.multiple_individuals, individual, n_individual, candidate,
-                             verdict.prefilled_from, verdict.prefill_edited, verdict.tags, verdict.notes.strip())
+                             verdict.prefill_source, verdict.prefill_edited, verdict.tags, verdict.notes.strip())
         verdict_type, _, lowest = self.session.derived(key)
         determination, lineage = None, ()
         if lowest:  # not for false positives or nothing determined
@@ -4452,8 +4480,8 @@ class ValidationPage(QWidget):
                          bool(has_qualifier(verdict.qualifier, ID_QUALIFIER_INC) and lowest),
                          verdict.multiple_individuals if not verdict.false_positive else None,
                          individual, n_individual, candidate,
-                         verdict.prefilled_from, verdict.prefill_edited, verdict.tags, verdict.notes.strip(),
-                         determination, lineage)
+                         verdict.prefill_source, verdict.prefill_edited, verdict.tags, verdict.notes.strip(),
+                         determination, lineage, self._other_author(verdict))
 
     def _apply_list_filter(self, *_args: Any) -> None:
         """Apply the list filter and search, keeping the shown track selected."""
@@ -6050,9 +6078,11 @@ class StatsDialog(QDialog):
         median = effort["median_seconds"]
         prefilled = frame.filter(pl.col("validated") & pl.col("prefilled_from").is_not_null())
         n_edited = prefilled.filter(pl.col("prefill_edited")).height
+        n_others = n_by_other_validators(frame, self.session.validator)
         self.header_label.setText(
             f"<b>{validated}</b> of {total} sampled tracks validated"
-            + (f" ({prefilled.height} pre-filled from earlier sessions, {n_edited} of them edited)"
+            + (f" ({prefilled.height} pre-filled from earlier sessions, {n_edited} of them edited"
+               + (f", {n_others} verdicts by other validators" if n_others else "") + ")"
                if prefilled.height else "")
             + (f" ({n_detected} arthropod tracks of {n_ind} individuals)" if n_ind != n_detected else "")
             + f" · {n_inc} uncertain (inc.){' (excluded)' if not include_inc and n_inc else ''}"
@@ -6214,8 +6244,10 @@ class StatsDialog(QDialog):
             df = pl.DataFrame({"info": ["The other sessions of this run could not be read."]})
         self._fill("validators", df)
         self.tables["validators"].setToolTip(
-            "Agreement with the other sessions of this run on the tracks both validated. A session of the same "
-            "validator is a test-retest comparison (their own consistency), not inter-rater agreement."
+            "Agreement with the other sessions of this run on the tracks both determined independently: each "
+            "session counts only its validator's own determinations, and tracks where one session's entry came "
+            "from the other's by pre-filling are left out, also once changed. A session of the same validator is "
+            "a test-retest comparison (their own consistency), not inter-rater agreement."
         )
 
     def _render_overview_charts(self, agreement: pl.DataFrame, include_low: bool, include_inc: bool) -> None:
@@ -6617,8 +6649,8 @@ def _session_tooltip(info: dict[str, Any]) -> str:
 
 
 def _fmt_prefill_source(info: dict[str, Any]) -> str:
-    """Return a session offered for pre-filling by its start time, as in the sessions table."""
-    return _fmt_time(info["started"]) + (" (blind)" if info["blind"] else "")
+    """Return a session offered for pre-filling by its validator and start time, as in the sessions table."""
+    return f"{info['validator']} · {_fmt_time(info['started'])}" + (" (blind)" if info["blind"] else "")
 
 
 def _fmt_stem_time(stem: str) -> str:
