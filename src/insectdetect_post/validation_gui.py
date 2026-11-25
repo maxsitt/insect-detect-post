@@ -6143,7 +6143,7 @@ class StatsDialog(QDialog):
             "determinations"
         )
         self._fill("reliability", reliability_by_prob_bin(frame, rank, self.prob_edges, include_low, include_inc))
-        taxa_cols = ["taxon", "n_validated", "n_correct", "n_wrong", "n_false_positive", "precision",
+        taxa_cols = ["taxon", "n_validated", "n_correct", "n_wrong", "n_individuals", "n_false_positive", "precision",
                      "precision_ci_low", "precision_ci_high"]
         taxa_cols += (["precision_weighted", "precision_weighted_ci_low", "precision_weighted_ci_high"]
                       if self.stratified else ["recall", "f1"])
@@ -6177,7 +6177,8 @@ class StatsDialog(QDialog):
         individuals, detected = n_individuals(self.frame), self._n_detected()
         if individuals and individuals != detected:
             notes.append(f"{detected} validated arthropod tracks are {individuals} individuals: linked tracks are "
-                         "not independent observations, so the confidence intervals are somewhat too narrow.")
+                         "not independent, so the confidence intervals are too narrow, most of all for taxa with "
+                         "few individuals (see n_individuals in 'Per predicted taxon').")
         if self.stratified:
             notes.append("Stratified sample: the plain shares describe the sample, the '_weighted' columns "
                          "estimate all tracks of the sampled strata, and recall is not estimable.")

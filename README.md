@@ -489,7 +489,8 @@ automatically, so you can close the window at any time and resume the session la
   your taxon for validated tracks, none for false positives, the model's for all other tracks
   (`combined_source` tells which). `combined_morphospecies` holds your morphospecies (e.g.
   `Bombus sp. red-tailed`), a track has either a species or a morphospecies. Tracks linked as the same
-  individual share an `individual_id`.
+  individual share an `individual_id`: they are one insect, so count them once or treat them as one group
+  in your own statistics (their results are not independent).
   Use this file instead of `..._classified_final.csv` for analysis after a validation.
 
 Every session is identified by its validator and its start time (`<started>` = `YYYY-MM-DD_HH-MM-SS`):

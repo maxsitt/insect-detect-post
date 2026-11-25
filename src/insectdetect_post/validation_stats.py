@@ -125,6 +125,8 @@ STATS_COLUMN_DESCRIPTIONS = {
                            "the model",
     "n_correct": "Tracks where the validator confirmed the model's taxon",
     "n_wrong": "Tracks the validator determined as another taxon",
+    "n_individuals": "Individuals among the n_correct + n_wrong tracks (linked tracks count once): with few, the "
+                     "precision rests on fewer independent observations than its interval assumes",
     "n_indet_at_rank": "Tracks the validator determined only down to a higher rank",
     "n_false_positive": "Tracks the validator marked as not an arthropod (false positive)",
     "n_no_taxon": "Tracks without any determination (verdict indeterminate or not_assessable)",
@@ -479,10 +481,11 @@ def per_taxon_table(
     sets the recall denominator.
 
     Returns:
-        'taxon, n_validated, n_correct, n_wrong, n_indet_at_rank, n_false_positive, n_no_taxon,
+        'taxon, n_validated, n_correct, n_wrong, n_individuals, n_indet_at_rank, n_false_positive, n_no_taxon,
         n_not_assessable, n_human, precision, precision_ci_low, precision_ci_high' and 'recall, f1' or
         'precision_weighted, precision_weighted_ci_low, precision_weighted_ci_high', largest first.
     """
+    frame = _with_individual_ids(frame)
     validated = _validated(frame, include_not_assessable)
     pred_col, val_col = pl.col(f"pred_{rank}"), pl.col(f"val_{rank}")
     not_assessable = frame.filter(pl.col("validated") & _not_assessable_expr())
@@ -499,6 +502,8 @@ def per_taxon_table(
             pl.len().alias("n_validated"),
             (comparable_mask & determined & (val_col == pred_col)).sum().alias("n_correct"),
             (comparable_mask & determined & (val_col != pred_col)).sum().alias("n_wrong"),
+            pl.struct("device_id", "session_id", "individual_id").filter(comparable_mask & determined).n_unique()
+            .alias("n_individuals"),
             (comparable_mask & ~determined).sum().alias("n_indet_at_rank"),
             (pl.col("verdict") == "false_positive").sum().alias("n_false_positive"),
             (pl.col("verdict").is_in(["indeterminate", "not_assessable"])).sum().alias("n_no_taxon"),
@@ -511,7 +516,8 @@ def per_taxon_table(
         validated.filter(comparable_mask & determined)
         .group_by(val_col.alias("taxon")).len().rename({"len": "n_human"})
     )
-    count_cols = ["n_validated", "n_correct", "n_wrong", "n_indet_at_rank", "n_false_positive", "n_no_taxon"]
+    count_cols = ["n_validated", "n_correct", "n_wrong", "n_individuals", "n_indet_at_rank", "n_false_positive",
+                  "n_no_taxon"]
     table = (
         # Full join keeps taxa whose tracks are all not assessable
         stats.join(excluded, on="taxon", how="full", coalesce=True).join(human_totals, on="taxon", how="left")
