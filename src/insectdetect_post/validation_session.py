@@ -7,7 +7,7 @@ AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 A session is stored in the run's 'validation/' directory as '<validator>_<started>_validation.csv'
-(one row per sampled track) and '<validator>_<started>_validation.json' (sampling, provenance, UI state),
+(one row per track of the queue) and '<validator>_<started>_validation.json' (sampling, provenance, UI state),
 both rewritten atomically on every save. The validation session ID '<started>' is the start time.
 
 Fields added later to the session files get a default when an older session is read (sampling fields
@@ -172,6 +172,7 @@ _META_KEYS = frozenset({
 _META_DEFAULTS: dict[str, Any] = {
     "tags": [],  # tag list of the session, its order numbers the tag shortcuts
     "morphospecies": [],  # morphospecies list of the session: {'genus', 'name'} in the order added
+    "n_added_linked": 0,  # tracks added after the sample with their individual (no stratum), not in 'n_sampled'
 }
 
 # Separator of the track IDs in a 'same_individual_as' value
@@ -654,8 +655,8 @@ class ValidationSession:
             stem = json_path.name.removesuffix(_SESSION_JSON_SUFFIX)
             result.append({
                 **{key: meta[key] for key in ("validator", "validation_session_id", "started", "updated", "blind",
-                                              "final_csv", "sampling", "n_sampled", "n_validated",
-                                              "prefilled_from_sessions", "tags", "morphospecies")},
+                                              "final_csv", "sampling", "n_sampled", "n_added_linked",
+                                              "n_validated", "prefilled_from_sessions", "tags", "morphospecies")},
                 "csv_path": json_path.with_name(f"{stem}{_SESSION_CSV_SUFFIX}"),
             })
         result.sort(key=lambda s: s["updated"], reverse=True)
@@ -678,7 +679,8 @@ class ValidationSession:
         Args:
             run: Opened run.
             validator: Validator name.
-            sampled: Output of sample_strata().
+            sampled: Output of sample_strata(), potentially with tracks of no stratum added after the sample
+                (see validation_multi.add_tracks()).
             sampling: Sampling parameters.
             taxonomy: Maps model species to canonical names.
             blind: Hide the model prediction until a determination is entered.
@@ -708,9 +710,11 @@ class ValidationSession:
             *pred_cols,
         )
         stratum_pop = (
-            sampled.group_by("stratum_id").agg(pl.col("stratum_n_population").first())
+            sampled.filter(pl.col("stratum_id").is_not_null())
+            .group_by("stratum_id").agg(pl.col("stratum_n_population").first())
             .sort("stratum_id").to_dicts()
         )
+        n_added = sampled["stratum_id"].null_count()
         # Selected tracks and the strata the minimum excluded from the sample (see sample_strata())
         selected = sampling.select_tracks(run.tracks)
         summary = stratum_summary(assign_strata(selected, sampling.stratum_rank, sampling.prob_edges,
@@ -739,7 +743,7 @@ class ValidationSession:
             # Population size per stratum: below 'min_per_stratum' (not sampled), sampled (the weighted population)
             "strata_excluded": dict(sorted(excluded.select("stratum_id", "n_population").iter_rows())),
             "strata_population": {d["stratum_id"]: d["stratum_n_population"] for d in stratum_pop},
-            "n_sampled": base.height,
+            "n_sampled": base.height - n_added,
             "n_validated": 0,
             # Earlier sessions this session was pre-filled from (see validation_multi.prefill_session())
             "prefilled_from_sessions": [],
@@ -747,6 +751,7 @@ class ValidationSession:
             "custom_taxa": [],
             "ui": {},
             **copy.deepcopy(_META_DEFAULTS),
+            "n_added_linked": n_added,
         }
         session = cls(run.root, validator, base, meta)
         for tag in tags:
@@ -956,12 +961,25 @@ class ValidationSession:
             self._recent = recent
         return [dict(lineage) for lineage in self._recent[:limit]]
 
+    def _in_queue(self, key: TrackKey) -> bool:
+        """Return whether a track is in the session's queue; a write to another track is refused (logged).
+
+        Only tracks of the queue are validated and saved: a session linked before links were limited to the queue
+        can name members outside it, which must not get an entry.
+        """
+        if key in self._base_rows:
+            return True
+        logger.warning("Track %s is not in the session's queue: nothing stored for it", "/".join(key))
+        return False
+
     def set_verdict(self, key: TrackKey, verdict: Verdict) -> None:
         """Store a verdict and mark the track validated. 'seconds' and the pre-fill fields are kept by the session.
 
         The first verdict on a track pre-filled without one (links, flags, tags or notes only) is the validator's
-        own determination: the track is no longer marked as pre-filled.
+        own determination: the track is no longer marked as pre-filled. Ignored for a track outside the queue.
         """
+        if not self._in_queue(key):
+            return
         previous = self.verdicts.get(key)
         if previous is not None and not previous.validated and previous.prefilled_from:
             previous = previous.copy()
@@ -977,7 +995,9 @@ class ValidationSession:
         self.unsaved = True
 
     def set_note(self, key: TrackKey, notes: str) -> None:
-        """Store the note of a track (not a history event, a note alone is no verdict)."""
+        """Store the note of a track (not a history event, a note alone is no verdict). Ignored outside the queue."""
+        if not self._in_queue(key):
+            return
         entry = self.verdicts.get(key)
         if entry is not None and entry.validated:
             if entry.notes != notes:
@@ -992,11 +1012,14 @@ class ValidationSession:
     def set_pending(self, key: TrackKey, verdict: Verdict) -> bool:
         """Store links, flags, tags, notes, qualifier and sex of a track that is not validated yet.
 
-        The track stays to do, an entry without content is dropped. Ignored for validated tracks.
+        The track stays to do, an entry without content is dropped. Ignored for validated tracks and tracks outside
+        the queue.
 
         Returns:
             Whether the stored entry changed.
         """
+        if not self._in_queue(key):
+            return False
         entry = self.verdicts.get(key)
         if entry is not None and entry.validated:
             return False
@@ -1029,6 +1052,8 @@ class ValidationSession:
             verdict: Entry of the earlier session (with its author).
             source: Stem of the earlier session.
         """
+        if not self._in_queue(key):
+            return
         entry = verdict.copy()
         chain = verdict.prefill_chain() if verdict.is_untouched_copy else [source, *verdict.prefill_chain()]
         entry.prefilled_from = _CHAIN_SEPARATOR.join(dict.fromkeys(chain))
@@ -1064,7 +1089,9 @@ class ValidationSession:
         return relinked
 
     def add_seconds(self, key: TrackKey, seconds: float) -> None:
-        """Add validation effort to a track (capped per interval to limit idle time)."""
+        """Add validation effort to a track (capped per interval to limit idle time). Ignored outside the queue."""
+        if not self._in_queue(key):
+            return
         seconds = max(0.0, min(float(seconds), float(VALIDATION_EFFORT_IDLE_CAP_S)))
         if seconds <= 0:
             return
@@ -1236,7 +1263,9 @@ class ValidationSession:
         self.session_dir(self.run_root).mkdir(parents=True, exist_ok=True)
         frame = self.to_frame()
         self.meta["updated"] = now_iso()
-        self.meta["n_sampled"] = frame.height
+        n_added = frame["stratum_id"].null_count()
+        self.meta["n_sampled"] = frame.height - n_added
+        self.meta["n_added_linked"] = n_added
         self.meta["n_validated"] = self.progress()[0]
         self.meta["validator"] = self.validator
 

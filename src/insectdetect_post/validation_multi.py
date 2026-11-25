@@ -15,7 +15,8 @@ there, so the folder holds the exact input of its CSV.
 A new session can be pre-filled with the entries of earlier sessions of any validator (a blind session only
 from blind ones) on the tracks it samples, by the same priority rule, latest session first. A determination
 keeps its author (the 'validator' column) until it is changed. Same-individual links become every earlier
-track of the individual.
+track of the individual. The other tracks of an individual the sample cuts are added to the new session after
+the sample (linked_tracks(), add_tracks()), with no stratum: the statistics leave them out.
 
 Pre-filled entries are no independent opinions, wherever verdicts are chosen:
 - An untouched copy (pre-filled, not changed since) is still the entry of the session it was made in (the
@@ -39,6 +40,8 @@ Functions:
     export_validated_sessions(): Validated CSV of several sessions, with conflicts, provenance and session copies.
     prefill_sources(): Earlier sessions a new session can be pre-filled from.
     prefill_counts(): Tracks a selection pre-fills.
+    linked_tracks(): Tracks of the individuals a sample cuts.
+    add_tracks(): Sampled tracks with further tracks added after them.
     prefill_session(): Pre-fill a new session with the entries of earlier sessions.
 """
 
@@ -339,16 +342,55 @@ def prefill_counts(selection: VerdictSelection, keys: Iterable[TrackKey]) -> Pre
                          sum(1 for sel in chosen if sel.conflict is not None))
 
 
+def linked_tracks(selection: VerdictSelection, run: ValidationRun, keys: Iterable[TrackKey]) -> list[list[TrackKey]]:
+    """Return the tracks outside 'keys' of every linked individual with a track in 'keys', one list per individual.
+
+    Pre-filling adds them to the new session (see add_tracks()), so that its filters and sample cut no individual
+    the selected sessions linked.
+
+    Args:
+        selection: Entries of the sessions to pre-fill from (see select_verdicts()).
+        run: Opened run.
+        keys: Sampled tracks of the new session.
+    """
+    sampled = set(keys)
+    missing = ([member for member in members if member not in sampled and run.track_row(member) is not None]
+               for members in _individuals(selection, run) if not sampled.isdisjoint(members))
+    return [tracks for tracks in missing if tracks]
+
+
+def add_tracks(sampled: pl.DataFrame, run: ValidationRun, keys: Sequence[TrackKey]) -> pl.DataFrame:
+    """Return the sampled tracks with 'keys' of the run added after them, as tracks of no stratum.
+
+    An added track has no 'stratum_id' and no 'stratum_n_population' (the statistics leave it out), and comes after
+    the sample in the queue, in time order.
+
+    Args:
+        sampled: Output of sample_strata().
+        run: Opened run.
+        keys: Tracks to add (not sampled).
+    """
+    if not keys:
+        return sampled
+    first = int(sampled.select(pl.col("sample_order").max()).item() or 0) + 1 if not sampled.is_empty() else 0
+    ordered = sort_tracks_chronologically(list(keys), run.track_start_times)
+    order = pl.DataFrame([(*key, first + i) for i, key in enumerate(ordered)], orient="row",
+                         schema={**{c: run.tracks.schema[c] for c in TRACK_KEY_COLUMNS}, "sample_order": pl.Int64})
+    added = run.tracks.drop("sample_order", strict=False).join(order, on=TRACK_KEY_COLUMNS).sort("sample_order")
+    added = added.select([pl.col(c).cast(sampled.schema[c]) if c in added.columns
+                          else pl.lit(None, dtype=sampled.schema[c]).alias(c) for c in sampled.columns])
+    return pl.concat([sampled, added], how="vertical")
+
+
 def prefill_session(session: ValidationSession, sources: Sequence[ValidationSession],
                     run: ValidationRun) -> PrefillCounts:
     """Pre-fill a new session with the entries of earlier sessions on its sampled tracks.
 
-    Each sampled track takes the entry of the latest source that has one (see select_verdicts(), a verdict
+    Each track of the session takes the entry of the latest source that has one (see select_verdicts(), a verdict
     before links, flags, tags or notes alone), with its time, effort and author. Its same-individual links are
     replaced by every earlier track of the individual, which the links of the chosen entries form together (also
-    those of tracks outside the new sample), so that a chain through a track the new sample does not contain stays
-    one individual. Tracks outside the new sample are not added: the sample stays the one the session was drawn
-    with. The free-text taxa and the morphospecies lists of the sources are added to the session's.
+    those of tracks outside the new session), so that a chain through a track the new session does not contain
+    stays one individual. The free-text taxa and the morphospecies lists of the sources are added to the session's.
 
     Args:
         session: New session (not validated yet).
@@ -596,8 +638,20 @@ def _morphospecies(sessions: Sequence[ValidationSession]) -> list[dict[str, str]
 def _earlier_tracks(selection: VerdictSelection, run: ValidationRun) -> dict[TrackKey, list[str]]:
     """Return the IDs of the earlier tracks of every track of a linked individual (from the chosen entries' links).
 
-    The individuals are formed by the links of all chosen entries together (false positives are no member);
-    a track's earlier tracks are those before it in time order (see sort_tracks_chronologically()).
+    A track's earlier tracks are those before it in time order (see _individuals()).
+    """
+    earlier: dict[TrackKey, list[str]] = {}
+    for ordered in _individuals(selection, run):
+        for i, key in enumerate(ordered):
+            if i:
+                earlier[key] = [member[2] for member in ordered[:i]]
+    return earlier
+
+
+def _individuals(selection: VerdictSelection, run: ValidationRun) -> list[list[TrackKey]]:
+    """Return the tracks of every linked individual in time order (see sort_tracks_chronologically()).
+
+    The individuals are formed by the links of all chosen entries together (links of a false positive don't count).
     """
     parent: dict[TrackKey, TrackKey] = {}
 
@@ -615,10 +669,4 @@ def _earlier_tracks(selection: VerdictSelection, run: ValidationRun) -> dict[Tra
     groups: dict[TrackKey, list[TrackKey]] = {}
     for key in list(parent):
         groups.setdefault(find(key), []).append(key)
-    earlier: dict[TrackKey, list[str]] = {}
-    for members in groups.values():
-        ordered = sort_tracks_chronologically(members, run.track_start_times)
-        for i, key in enumerate(ordered):
-            if i:
-                earlier[key] = [member[2] for member in ordered[:i]]
-    return earlier
+    return [sort_tracks_chronologically(members, run.track_start_times) for members in groups.values()]

@@ -519,7 +519,10 @@ also once changed. For a re-check of your own consistency, start a session witho
   `Start new validation session` to start with the verdicts, links, flags, tags and notes of those sessions
   (the latest wins, the count next to it says on how many tracks they disagree) on the tracks the new
   session samples. The sample itself stays the same, and a blind session can only be pre-filled from blind
-  sessions. For example, one person links and checks a whole run, then experts get subsamples of their taxa
+  sessions. If the sample contains only some tracks of a linked individual, its other tracks are added after
+  the sample (the setup shows how many, filter `Added with individual`), so that every individual stays
+  whole: you validate them like the others, but the statistics leave them out. For example, one person
+  links and checks a whole run, then experts get subsamples of their taxa
   with everything in place, or you take a larger subsample with the same strata and seed: it contains the
   smaller one, whose verdicts arrive pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay
   validated; once you change anything on one, it counts as edited. A track pre-filled without a verdict
@@ -553,7 +556,8 @@ differ: `different_depth`, `different_taxa` or `false_positive_disputed`). `vali
 determination. Before analyzing it:
 
 - Report the statistics of each session, they are not pooled. `stratum_id` and `stratum_n_population`
-  belong to the session in `validation_session`.
+  belong to the session in `validation_session`; both are empty for a track added with its individual
+  (not part of the sample).
 - A session that selects tracks by predicted taxon removes wrong identifications of that taxon, but
   misses its tracks the model predicted as something else: counts of the validated taxa are corrected
   downwards, not upwards.

@@ -6,7 +6,8 @@ Author:   Maximilian Sittinger (https://github.com/maxsitt)
 AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
-All functions take the session table ('ValidationSession.to_frame()') and use validated tracks
+All functions take the session table ('ValidationSession.to_frame()') of the sampled tracks (see
+sampled_tracks(): tracks added with their individual are not part of the sample) and use validated tracks
 only. Not-assessable tracks (low image quality, different taxa in the crops or along the track) are
 excluded from the accuracies unless
 'include_not_assessable' is set. 'include_uncertain=False' drops 'inc.' determinations from
@@ -21,6 +22,7 @@ Functions:
     wilson_interval(): Wilson score interval of a proportion.
     cohens_kappa(): Cohen's kappa of paired categorical labels.
     cohens_kappa_interval(): Large-sample confidence interval of Cohen's kappa.
+    sampled_tracks(): The session table without the tracks added with their individual.
     is_stratified(): Whether the sampling fractions differ between strata.
     validated_in_queue_order(): Whether the validated tracks are the first ones of the queue.
     n_low_quality(), n_different_taxa_in_crops(), n_different_taxa_in_track(): Counts of the not-assessable
@@ -254,6 +256,15 @@ def is_stratified(frame: pl.DataFrame) -> bool:
     return fractions.len() > 1 and bool(fractions.max() - fractions.min() > 1e-9)  # type: ignore[operator]
 
 
+def sampled_tracks(frame: pl.DataFrame) -> pl.DataFrame:
+    """Return the session table without the tracks added after the sample with their individual (no stratum).
+
+    Each track keeps its individual ('individual_id', see n_individuals()), found over the whole session: an added
+    track can join two sampled tracks of one individual.
+    """
+    return _with_individual_ids(frame).filter(pl.col("stratum_id").is_not_null())
+
+
 def validated_in_queue_order(frame: pl.DataFrame) -> bool:
     """Return whether the validated tracks are the first ones of the queue (the session table's order)."""
     validated = frame["validated"].fill_null(False)
@@ -281,12 +292,14 @@ def n_uncertain(frame: pl.DataFrame) -> int:
 
 
 def n_individuals(frame: pl.DataFrame) -> int:
-    """Return the number of distinct individuals among validated tracks (linked tracks once, false positives not)."""
+    """Return the number of distinct individuals among validated tracks (linked tracks once, false positives not).
+
+    The links of all tracks count, also of tracks not validated yet: a track between two validated ones of an
+    individual joins them. The 'individual_id' of sampled_tracks() is used if present.
+    """
+    frame = _with_individual_ids(frame)
     validated = frame.filter(pl.col("validated") & (pl.col("verdict").fill_null("") != "false_positive"))
-    if validated.is_empty():
-        return 0
-    groups = individual_groups(validated)
-    return groups.select(["device_id", "session_id", "individual_id"]).unique().height
+    return validated.select(["device_id", "session_id", "individual_id"]).unique().height
 
 
 def progress_by_stratum(frame: pl.DataFrame) -> pl.DataFrame:
@@ -869,6 +882,16 @@ def export_stats(
     record.write_text(json.dumps(summary, indent=2) + "\n", encoding="ascii")
     written.append(record)
     return written
+
+
+def _with_individual_ids(frame: pl.DataFrame) -> pl.DataFrame:
+    """Add each track's 'individual_id' from the links of all tracks of 'frame' but false positives (kept if
+    present)."""
+    if "individual_id" in frame.columns:
+        return frame
+    linked = frame.filter(pl.col("verdict").fill_null("") != "false_positive")
+    ids = individual_groups(linked).select([*TRACK_KEY_COLUMNS, "individual_id"])
+    return frame.join(ids, on=TRACK_KEY_COLUMNS, how="left", maintain_order="left")
 
 
 def _not_assessable_expr() -> pl.Expr:

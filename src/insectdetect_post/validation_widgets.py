@@ -872,8 +872,8 @@ class TrackListModel(QAbstractListModel):
     """List model over the validation queue with filters, search and sorting.
 
     Rows are dicts with 'key', 'track_id', 'device_id', 'device_no', 'session_id', 'setting',
-    'pred', 'pred_<rank>', 'prob', 'start_time', 'det_conf' and 'duration'. The RowStatus per key
-    comes from a provider callable.
+    'pred', 'pred_<rank>', 'prob', 'start_time', 'det_conf', 'duration' and 'added' (added after the sample
+    with its individual). The RowStatus per key comes from a provider callable.
 
     Sort modes: 'chrono' (per device by start time), 'setting' (by camera setting, then chrono),
     'taxonomy' (lineage from class to species), NUMERIC_SORTS and 'queue' (sample order).
@@ -886,7 +886,7 @@ class TrackListModel(QAbstractListModel):
 
     KeyRole = Qt.ItemDataRole.UserRole + 1
     FILTERS = ("all", "todo", "done", "agree", "indeterminate", "corrected", "uncertain", "false_positive", "linked",
-               "link_candidates", "multiple", "low_quality", "tagged", "notes", "prefilled")
+               "link_candidates", "multiple", "low_quality", "tagged", "notes", "prefilled", "added")
     # Sort mode -> row field, highest first; ties see _tie_break()
     NUMERIC_SORTS: ClassVar[dict[str, str]] = {"prob": "prob", "det_conf": "det_conf", "duration": "duration"}
     SORTS = ("chrono", "setting", "taxonomy", *NUMERIC_SORTS, "queue")  # order of the sort drop-down
@@ -984,6 +984,8 @@ class TrackListModel(QAbstractListModel):
         if mode == "low_quality" and not status.low_quality:
             return False
         if mode == "prefilled" and not status.prefilled_from:
+            return False
+        if mode == "added" and not row.get("added"):
             return False
         if mode == "tagged" and not status.tags:
             return False
@@ -1120,6 +1122,7 @@ class TrackListModel(QAbstractListModel):
                     + (f"\nDetermined by {status.author}" if status.author else "")
                     + (f"\nPre-filled from {status.prefilled_from}{' (edited)' if status.prefill_edited else ''}"
                        if status.prefilled_from else "")
+                    + ("\nAdded with its individual (not in the statistics)" if row.get("added") else "")
                     + (f"\n\n{link_tip}" if link_tip else ""))
         if role == Qt.ItemDataRole.ForegroundRole:
             if status.verdict in COLOR_VERDICT:

@@ -181,7 +181,9 @@ from insectdetect_post.validation_multi import (
     FALSE_POSITIVE_DISPUTED,
     VALIDATION_CONFLICTS,
     VerdictSelection,
+    add_tracks,
     export_validated_sessions,
+    linked_tracks,
     prefill_counts,
     prefill_session,
     prefill_sources,
@@ -255,6 +257,7 @@ from insectdetect_post.validation_stats import (
     per_taxon_table,
     progress_by_stratum,
     reliability_by_prob_bin,
+    sampled_tracks,
     unvalidated_strata,
     validated_in_queue_order,
     verdict_distribution,
@@ -382,7 +385,7 @@ _FILTER_LABELS = {
     "false_positive": "False positive",
     "linked": "Same individual", "link_candidates": "Link candidates",
     "multiple": "Multiple individuals", "low_quality": "Low quality",
-    "tagged": "Tagged", "notes": "With notes", "prefilled": "Pre-filled",
+    "tagged": "Tagged", "notes": "With notes", "prefilled": "Pre-filled", "added": "Added with individual",
 }
 _FILTER_TOOLTIPS = {
     "indeterminate": "Partially confirmed, indeterminate or not assessable tracks",
@@ -395,6 +398,8 @@ _FILTER_TOOLTIPS = {
     "tagged": "Tracks with at least one tag; search a tag to find its tracks",
     "notes": "Tracks with notes; search a word to find a note",
     "prefilled": "Tracks whose verdict, links, flags, tags or notes were pre-filled from an earlier session",
+    "added": ("Tracks added after the sample because a linked individual was cut by it; "
+              "the statistics leave them out"),
 }
 # Track list: first filter of each group after the first, separated by a line in the drop-down
 _FILTER_GROUP_STARTS = frozenset({"agree", "linked", "multiple", "tagged"})
@@ -605,7 +610,9 @@ you are asked whether to link all of them or only those within this window. Once
 <p><i>Statistics</i> compares the model&rsquo;s predictions with your determinations - accuracy per rank, per
 predicted taxon and per probability range - and exports the tables as CSV files. <i>Export validated CSV</i>
 writes one CSV with every track of the run, your verdicts and determinations, and one combined taxon per track for
-further analysis: your determination for a validated track, otherwise the model prediction. A determination
+further analysis: your determination for a validated track, otherwise the model prediction. Tracks added with
+their individual (filter <i>Added with individual</i>) are exported, but the statistics leave them out: they are
+not part of the sample. A determination
 pre-filled from another validator stays theirs until you change it (notes, tags, flags and links don&rsquo;t
 count). A track pre-filled without a verdict becomes yours with your first verdict. The comparison with other
 sessions only counts your own determinations and leaves out tracks your entry took over from the other session
@@ -849,7 +856,7 @@ class SetupPage(QWidget):
         sessions_layout.setContentsMargins(6, 6, 6, 6)
         self.sessions_table = QTableWidget(0, 7)
         self.sessions_table.setHorizontalHeaderLabels(
-            ["Validator", "Started", "Last update", "Validated / sampled", "Selection", "Subsample", "Pre-filled from"]
+            ["Validator", "Started", "Last update", "Validated / tracks", "Selection", "Subsample", "Pre-filled from"]
         )
         for col in (0, 1, 2, 3, 6):
             self.sessions_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
@@ -1062,7 +1069,8 @@ class SetupPage(QWidget):
         prefill_tooltip = ("Start the new session with the verdicts, links, flags, tags and notes of the selected "
                            "earlier sessions on the tracks it samples; a track validated in several of them gets "
                            "the latest session's. A determination keeps its validator until you change it. "
-                           "A blind session can only be pre-filled from blind sessions.")
+                           "The other tracks of a linked individual the sample cuts are added after it (left out "
+                           "of the statistics). A blind session can only be pre-filled from blind sessions.")
         prefill_title = QLabel("Pre-fill new session from:")
         prefill_title.setToolTip(prefill_tooltip)
         prefill_row.addWidget(prefill_title)
@@ -1363,7 +1371,7 @@ class SetupPage(QWidget):
                 str(info["validator"]) + ("   (blind)" if info["blind"] else ""),
                 ("⚠ " if stale else "") + _fmt_time(info["started"]),
                 _fmt_time(info["updated"]),
-                f"{info['n_validated']} / {info['n_sampled']}",
+                f"{info['n_validated']} / {_n_tracks(info)}",
                 _fmt_selection(sampling),
                 _fmt_subsample(sampling),
                 _fmt_prefilled_from(info["prefilled_from_sessions"]),
@@ -1472,12 +1480,12 @@ class SetupPage(QWidget):
             info, paths = infos[0], next(iter(files.values()))
             listed = "\n".join(f"  {path.name}" for path in paths) or "  (no files left)"
             question = (f"Delete the session of '{info['validator']}' started {_fmt_time(info['started'])}?\n\n"
-                        f"{info['n_validated']} of {info['n_sampled']} tracks are validated in it. "
+                        f"{info['n_validated']} of {_n_tracks(info)} tracks are validated in it. "
                         f"These files are removed permanently:\n{listed}\n\n"
                         "The validated export in the metadata directory is kept.")
         else:
             listed = "\n".join(f"  {info['validator']}  ·  started {_fmt_time(info['started'])}  ·  "
-                               f"{info['n_validated']} / {info['n_sampled']} validated" for info in infos)
+                               f"{info['n_validated']} / {_n_tracks(info)} validated" for info in infos)
             question = (f"Delete these {len(infos)} sessions?\n\n{listed}\n\n"
                         f"Their {sum(len(paths) for paths in files.values())} files (verdicts, history, log and "
                         "exported statistics) are removed permanently. Validated exports in the metadata "
@@ -1582,7 +1590,7 @@ class SetupPage(QWidget):
         validated, total = session.progress()
         QMessageBox.information(
             self, "Export written",
-            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} sampled tracks are validated; "
+            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} tracks are validated; "
             "unvalidated tracks keep the model prediction (combined_source = model).",
         )
         self.sessions_hint.setText("Validated CSV of the session written.")
@@ -1938,11 +1946,16 @@ class SetupPage(QWidget):
         if self._prefill_selection is None or self._prefill_selection[0] != paths:
             self._prefill_selection = (paths, select_verdicts(sources))
         counts = prefill_counts(self._prefill_selection[1], self._preview_keys)
+        individuals = linked_tracks(self._prefill_selection[1], self.run, self._preview_keys) if self.run else []
+        n_added = sum(len(tracks) for tracks in individuals)
         self.prefill_count_label.setText(
             f"Pre-fills {counts.n_validated} of the {len(self._preview_keys)} sampled tracks with a verdict"
             + (f" and {counts.n_pending} with links, flags, tags or notes only" if counts.n_pending else "") + "."
             + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} different "
-               "verdicts in the selected sessions: the latest session's is used." if counts.n_conflicting else ""))
+               "verdicts in the selected sessions: the latest session's is used." if counts.n_conflicting else "")
+            + (f" + {n_added} linked {'track' if n_added == 1 else 'tracks'} ({len(individuals)} "
+               f"{'individual' if len(individuals) == 1 else 'individuals'}) added, so that no individual is cut "
+               "(not in the statistics)." if n_added else ""))
 
     def _starting_tags(self) -> list[str]:
         """Return the tag list of a new session: the run's last updated session's, else the last one used."""
@@ -1972,11 +1985,17 @@ class SetupPage(QWidget):
         if sampled.is_empty():
             QMessageBox.warning(self, "No tracks", "The current selection contains no tracks.")
             return
+        # Pre-fill: the tracks of the linked individuals the sample cuts are added after it (no stratum)
+        sources = self._prefill_sessions()
+        if sources:
+            keys = [tuple(row) for row in sampled.select(TRACK_KEY_COLUMNS).iter_rows()]
+            individuals = linked_tracks(select_verdicts(sources), self.run, keys)
+            sampled = add_tracks(sampled, self.run, [key for tracks in individuals for key in tracks])
         # Every session gets its own id and files
         session = ValidationSession.create(self.run, validator, sampled, cfg, self.taxonomy,
                                            blind=bool(self.blind_param.value()), tags=self._starting_tags(),
                                            morphospecies=self._starting_morphospecies())
-        if sources := self._prefill_sessions():
+        if sources:
             prefill_session(session, sources, self.run)
             for entry in session.meta["custom_taxa"]:
                 self.taxonomy.add_lineages([{r: entry.get(r) for r in VALIDATION_RANKS}], "free_text")
@@ -4272,6 +4291,7 @@ class ValidationPage(QWidget):
                 **{f"pred_{rank}": base.get(f"pred_{rank}") for rank in VALIDATION_RANKS},
                 "start_time": extra.get("start_time"),
                 **{field: extra.get(column) for field, column in _SORT_COLUMNS.items()},
+                "added": bool(base) and base.get("stratum_id") is None,
             })
         self.track_model.set_rows(rows)
         self.progress_bar.setMaximum(max(len(self._keys), 1))
@@ -4425,7 +4445,7 @@ class ValidationPage(QWidget):
         validated, total = self.session.progress()
         QMessageBox.information(
             self, "Export written",
-            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} sampled tracks are validated; "
+            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} tracks are validated; "
             "unvalidated tracks keep the model prediction (combined_source = model).",
         )
 
@@ -5951,7 +5971,7 @@ class StatsDialog(QDialog):
         """
         super().__init__(parent)
         self.session = session
-        self.frame = session.to_frame()
+        self.frame = sampled_tracks(session.to_frame())  # without the tracks added with their individual
         self.model_rank = session.model_rank
         self.tables: dict[str, QTableWidget] = {}
         self._tab_tables: dict[QWidget, list[str]] = {}
@@ -5966,7 +5986,7 @@ class StatsDialog(QDialog):
                 other = ValidationSession.load(Path(info["csv_path"]))
             except (OSError, ValueError):
                 continue
-            others.append((other.validator, other.stem, other.to_frame()))
+            others.append((other.validator, other.stem, sampled_tracks(other.to_frame())))
         self.session_comparison = compare_sessions(self.frame, session.validator, others, self.model_rank,
                                                    stem=session.stem)
         sampling = session.meta["sampling"]
@@ -6067,7 +6087,7 @@ class StatsDialog(QDialog):
         include_inc = self.uncertain_cb.isChecked()
         rank = self.rank_combo.currentData() or self.model_rank
         frame = self.frame
-        validated, total = self.session.progress()
+        validated, total = int(frame["validated"].fill_null(False).sum()), frame.height  # the sample only
         low = n_low_quality(frame)
         in_track = n_different_taxa_in_track(frame)
         in_crops = n_different_taxa_in_crops(frame)
@@ -6085,6 +6105,9 @@ class StatsDialog(QDialog):
                + (f", {n_others} verdicts by other validators" if n_others else "") + ")"
                if prefilled.height else "")
             + (f" ({n_detected} arthropod tracks of {n_ind} individuals)" if n_ind != n_detected else "")
+            + (f" · {n_added} {'track' if n_added == 1 else 'tracks'} added with {'its' if n_added == 1 else 'their'} "
+               "individual left out (filter <i>Added with individual</i>)"
+               if (n_added := int(self.session.meta["n_added_linked"])) else "")
             + f" · {n_inc} uncertain (inc.){' (excluded)' if not include_inc and n_inc else ''}"
             f" · {in_crops} different taxa in crops · {in_track} different taxa in track · {low} low image quality"
             f"{' (excluded from accuracies)' if not include_low and (low or in_crops or in_track) else ''}"
@@ -6384,7 +6407,7 @@ class StatsDialog(QDialog):
                 "selection": _fmt_selection(meta["sampling"], full=True),
                 "subsample": _fmt_subsample(meta["sampling"], full=True),
                 **{key: meta[key] for key in ("sampling", "n_population_selected", "strata_excluded",
-                                              "strata_population", "prefilled_from_sessions")},
+                                              "strata_population", "n_added_linked", "prefilled_from_sessions")},
                 # The population the weighted estimates refer to
                 "n_population_sampled_strata": sum(meta["strata_population"].values()),
             }
@@ -6630,7 +6653,12 @@ def _fmt_session_line(info: dict[str, Any]) -> str:
     """Return a session as one line: validator, start, progress and selection."""
     blind = "  (blind)" if info["blind"] else ""
     return (f"{info['validator']}{blind}  ·  started {_fmt_time(info['started'])}  ·  "
-            f"{info['n_validated']} / {info['n_sampled']} validated  ·  {_fmt_selection(info['sampling'])}")
+            f"{info['n_validated']} / {_n_tracks(info)} validated  ·  {_fmt_selection(info['sampling'])}")
+
+
+def _n_tracks(info: dict[str, Any]) -> int:
+    """Return the tracks of a session: the sample and the tracks added with their individuals."""
+    return int(info["n_sampled"]) + int(info["n_added_linked"])
 
 
 def _session_tooltip(info: dict[str, Any]) -> str:
@@ -6640,7 +6668,9 @@ def _session_tooltip(info: dict[str, Any]) -> str:
         f"Validator: {info['validator']}" + ("   (blind determination)" if info["blind"] else ""),
         f"Validation session ID: {info['validation_session_id']}",
         f"Started: {_fmt_time(info['started'])}   ·   last update: {_fmt_time(info['updated'])}",
-        f"Progress: {info['n_validated']} of {info['n_sampled']} sampled tracks validated",
+        f"Progress: {info['n_validated']} of {_n_tracks(info)} tracks validated"
+        + (f" ({info['n_sampled']} sampled, {added} added with their individuals)"
+           if (added := info["n_added_linked"]) else ""),
         f"Selection: {_fmt_selection(sampling, full=True)}",
         f"Subsample: {_fmt_subsample(sampling, full=True)}",
         *([f"Pre-filled from: {', '.join(sources)}"] if (sources := info["prefilled_from_sessions"]) else []),
