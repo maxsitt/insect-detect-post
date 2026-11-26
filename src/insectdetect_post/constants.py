@@ -193,6 +193,10 @@ COLOR_FLAG_MULTIPLE_INDIVIDUALS = "#26A69A"
 COLOR_FLAG_SAME_INDIVIDUAL = "#4F9DDE"
 COLOR_FLAG_TAG = "#C2668F"
 
+# GUI styling: marks of the validation flags
+MARK_FLAG_MULTIPLE_INDIVIDUALS = "⁂"
+MARK_FLAG_LOW_QUALITY = "▾"
+
 # GUI styling: validation error text on dark / light themes
 COLOR_ERROR_TEXT_DARK = "#EF9A9A"
 COLOR_ERROR_TEXT_LIGHT = "#B71C1C"

@@ -41,7 +41,7 @@ Functions:
     confusion_pairs(): Every disagreement at a rank, most frequent first.
     inter_validator_agreement(): Agreement and kappa between two validators on shared tracks.
     compare_sessions(): Agreement with every other session of the run.
-    linked_track_conflicts(): Contradicting determinations of linked tracks.
+    linked_track_conflicts(): Individuals whose tracks were determined differently.
     effort_summary(): Validation effort (time) overall.
     effort_by_taxon(): Validation effort per predicted taxon.
     session_summary(): Key figures of a session.
@@ -60,7 +60,8 @@ from typing import Any
 
 import polars as pl
 
-from insectdetect_post.constants import TRACK_KEY_COLUMNS
+from insectdetect_post.constants import MARK_FLAG_MULTIPLE_INDIVIDUALS, TRACK_KEY_COLUMNS
+from insectdetect_post.validation_run import track_id_order
 from insectdetect_post.validation_sampling import STRATUM_GROUP_COLUMNS, prob_bin_labels
 from insectdetect_post.validation_session import (
     DIFFERENT_TAXA_IN_CROPS,
@@ -74,7 +75,6 @@ from insectdetect_post.validation_session import (
     Verdict,
     has_qualifier,
     individual_groups,
-    parse_links,
     prefill_dependent,
     same_validator,
 )
@@ -104,9 +104,10 @@ STATS_COLUMN_DESCRIPTIONS = {
     "device_id": "Camera the tracks were recorded with",
     "session_id": "Recording session of the camera",
     "track_id": "Tracking ID of the track",
-    "linked_track_id": "Earlier track it was linked to as the same individual",
-    "val_track": "Validator's taxon of the track at this rank (or its morphospecies)",
-    "val_linked": "Validator's taxon of the linked track at this rank (or its morphospecies)",
+    "individual_id": "Track ID naming the individual: its first track",
+    "determinations": "Each name the validator gave at this rank with its tracks, most tracks first; "
+                      f"{MARK_FLAG_MULTIPLE_INDIVIDUALS} marks a track with different taxa in track, which may "
+                      "show the other taxon",
     "stratum_id": "Stratum the tracks were sampled from",
     "stratum_setting": "Camera setting of the stratum",
     "stratum_taxon": "Predicted taxon of the stratum",
@@ -173,9 +174,9 @@ STATS_TABLE_DESCRIPTIONS = {
                              "n_validated": "Validated tracks of the session"},
     "verdict_distribution_by_stratum": {"n_tracks": "Validated tracks of the stratum with this verdict type or flag",
                                         "n_validated": "Validated tracks of the stratum"},
-    "linked_track_conflicts": {"rank": "Highest rank at which the two tracks were determined differently "
-                                       "('morphospecies': same genus, different morphospecies)",
-                               "track_id": "Track that was linked to an earlier one as the same individual"},
+    "linked_track_conflicts": {"rank": "Highest rank at which tracks of the individual were determined "
+                                       "differently ('morphospecies': same genus, different morphospecies)",
+                               "n_tracks": "Validated tracks of the individual (also tracks added with it)"},
     "effort_by_taxon": {"n_validated": "Validated tracks with this model prediction and a recorded validation time"},
     "per_taxon": {"n_validated": "Validated tracks with this model prediction (not-assessable ones only if the "
                                  "export settings include them)"},
@@ -698,39 +699,51 @@ def compare_sessions(
 
 
 def linked_track_conflicts(frame: pl.DataFrame) -> pl.DataFrame:
-    """Return the linked tracks whose determinations contradict (different names at a rank or morphospecies).
+    """Return the individuals whose tracks were determined differently (different names at a rank or morphospecies).
+
+    The individuals follow the links of all tracks (see n_individuals()), so every validated track of one is
+    compared with every other, also across a track that is not validated. 'indet.' contradicts nothing, an
+    aggregate no species it may include, two morphospecies of one genus do. A track with different taxa in track
+    is compared as well and marked (MARK_FLAG_MULTIPLE_INDIVIDUALS): it may show the individual's taxon or the
+    other one.
+
+    Args:
+        frame: Session table, also with the tracks added with their individual (a data check, not a statistic).
 
     Returns:
-        'device_id, session_id, track_id, linked_track_id, rank, val_track, val_linked'.
+        'device_id, session_id, individual_id, n_tracks, rank, determinations', one row per individual:
+        'n_tracks' validated tracks of the individual, 'rank' the highest rank with different names and
+        'determinations' each name there with its tracks, most tracks first ('Episyrphus (2: ID 1, 3) ·
+        Eristalis (1: ID 5 ⁂)').
     """
-    schema = {"device_id": pl.String, "session_id": pl.String, "track_id": pl.String, "linked_track_id": pl.String,
-              "rank": pl.String, "val_track": pl.String, "val_linked": pl.String}
-    validated = frame.filter(pl.col("validated") & pl.col("verdict").is_in(_COMPARABLE_VERDICTS))
-    by_key = {tuple(r[c] for c in TRACK_KEY_COLUMNS): r for r in validated.to_dicts()}
+    schema = {"device_id": pl.String, "session_id": pl.String, "individual_id": pl.String, "n_tracks": pl.Int64,
+              "rank": pl.String, "determinations": pl.String}
+    validated = _with_individual_ids(frame).filter(
+        pl.col("validated") & pl.col("verdict").is_in(_COMPARABLE_VERDICTS) & pl.col("individual_id").is_not_null())
+    members: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in validated.to_dicts():
+        members.setdefault((row["device_id"], row["session_id"], row["individual_id"]), []).append(row)
     rows = []
-    seen: set[tuple] = set()
-    for row in validated.filter(pl.col("same_individual_as").is_not_null()).to_dicts():
-        key = tuple(row[c] for c in TRACK_KEY_COLUMNS)
-        for other_id in parse_links(row["same_individual_as"]):
-            other_key = (key[0], key[1], other_id)
-            other = by_key.get(other_key)
-            pair = tuple(sorted([key[2], other_id]))
-            if other is None or (key[0], key[1], pair) in seen:
-                continue
-            seen.add((key[0], key[1], pair))
-            # An aggregate does not contradict a species it may include
-            aggregate = (has_qualifier(row.get("val_qualifier"), ID_QUALIFIER_AGG)
-                         or has_qualifier(other.get("val_qualifier"), ID_QUALIFIER_AGG))
-            # Two morphospecies of the same genus contradict as well (another genus already did)
-            for rank in (*VALIDATION_RANKS, MORPHOSPECIES_KEY):
-                a, b = row.get(f"val_{rank}"), other.get(f"val_{rank}")
-                if aggregate and rank == "species":
+    for (device_id, session_id, individual_id), tracks in members.items():
+        if len(tracks) < 2:
+            continue
+        for rank in (*VALIDATION_RANKS, MORPHOSPECIES_KEY):
+            names: dict[str, list[dict[str, Any]]] = {}
+            for track in tracks:
+                name = track.get(f"val_{rank}")
+                # An aggregate names a group of species, not the species it is named after
+                if (not name or name == INDET_LABEL
+                        or (rank == "species" and has_qualifier(track.get("val_qualifier"), ID_QUALIFIER_AGG))):
                     continue
-                if a and b and a != INDET_LABEL and b != INDET_LABEL and a != b:
-                    rows.append({"device_id": key[0], "session_id": key[1], "track_id": key[2],
-                                 "linked_track_id": other_id, "rank": rank, "val_track": a, "val_linked": b})
-                    break  # highest contradicting rank only
-    return pl.DataFrame(rows, schema=schema)
+                names.setdefault(name, []).append(track)
+            if len(names) > 1:
+                ordered = sorted(names.items(), key=lambda item: (-len(item[1]), item[0]))
+                rows.append({"device_id": device_id, "session_id": session_id, "individual_id": individual_id,
+                             "n_tracks": len(tracks), "rank": rank,
+                             "determinations": " · ".join(f"{name} ({len(named)}: ID {_track_ids(named)})"
+                                                          for name, named in ordered)})
+                break  # highest contradicting rank only
+    return pl.DataFrame(rows, schema=schema).sort(["device_id", "session_id", "individual_id"])
 
 
 def effort_summary(frame: pl.DataFrame) -> pl.DataFrame:
@@ -813,6 +826,7 @@ def export_stats(
     include_uncertain: bool = True,
     info: Mapping[str, Any] | None = None,
     other_sessions: pl.DataFrame | None = None,
+    session_frame: pl.DataFrame | None = None,
 ) -> list[Path]:
     """Write all statistics tables as CSV files and the export record 'summary.json' into 'out_dir'.
 
@@ -830,6 +844,8 @@ def export_stats(
         include_uncertain: Include 'inc.' determinations.
         info: Session details for 'summary.json' (e.g. validator, population, sampling settings).
         other_sessions: Output of compare_sessions(), written if not empty.
+        session_frame: Session table with the tracks added with their individual, for the contradictions
+            of linked tracks (a data check, see linked_track_conflicts()); default 'frame'.
 
     Returns:
         Paths of the written files.
@@ -842,7 +858,7 @@ def export_stats(
         "verdict_distribution": verdict_table(frame),
         "verdict_distribution_by_stratum": verdict_table(frame, by_stratum=True),
         "agreement_by_rank": agreement_by_rank(frame, model_rank, include_not_assessable, include_uncertain),
-        "linked_track_conflicts": linked_track_conflicts(frame),
+        "linked_track_conflicts": linked_track_conflicts(session_frame if session_frame is not None else frame),
         f"effort_by_taxon_{taxon_rank}": effort_by_taxon(frame, taxon_rank),
     }
     for rank in ranks_up_to(model_rank):
@@ -888,6 +904,14 @@ def export_stats(
     record.write_text(json.dumps(summary, indent=2) + "\n", encoding="ascii")
     written.append(record)
     return written
+
+
+def _track_ids(tracks: list[dict[str, Any]]) -> str:
+    """Return the track IDs of session table rows in ID order, marked if the track shows different taxa."""
+    ordered = sorted(tracks, key=lambda track: track_id_order(track["track_id"]))
+    return ", ".join(track["track_id"] + (f" {MARK_FLAG_MULTIPLE_INDIVIDUALS}"
+                                          if track.get("multiple_individuals") == DIFFERENT_TAXA_IN_TRACK else "")
+                     for track in ordered)
 
 
 def _with_individual_ids(frame: pl.DataFrame) -> pl.DataFrame:

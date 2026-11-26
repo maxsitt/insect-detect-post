@@ -9,8 +9,9 @@ Docs:     https://maxsitt.github.io/insect-detect-docs/
 The sessions are given in priority order, the first one wins. A track validated in several sessions gets
 the verdict of the first of them ('priority'), or the deepest taxon all of them agree on
 ('lowest_common_ancestor'). Everything but the determination (links, flags, tags, notes, effort) comes from the
-first session either way. The export copies the session files into its folder first and reads them from
-there, so the folder holds the exact input of its CSV.
+first session either way. A link to a track chosen as a false positive moves onto the tracks the false positive
+was linked to, as within a session, so the individual stays whole. The export copies the session files into
+its folder first and reads them from there, so the folder holds the exact input of its CSV.
 
 A new session can be pre-filled with the entries of earlier sessions of any validator (a blind session only
 from blind ones) on the tracks it samples, by the same priority rule, latest session first. A determination
@@ -146,16 +147,21 @@ class VerdictSelection:
 
     Attributes:
         verdicts: Chosen verdict per track with a stored entry in any session (validated or pending).
-        dropped_links: '(track, linked track ID, session of the link)' of the links removed because they
-            pointed to a track chosen as a false positive.
+        moved_links: '(track, false positive track ID, track IDs linked instead, session of the link)' of the links
+            to a track chosen as a false positive (see select_verdicts()); no track IDs if the link was dropped.
     """
     verdicts: dict[TrackKey, SelectedVerdict]
-    dropped_links: list[tuple[TrackKey, str, ValidationSession]] = field(default_factory=list)
+    moved_links: list[tuple[TrackKey, str, list[str], ValidationSession]] = field(default_factory=list)
+
+    @property
+    def n_links_moved(self) -> int:
+        """Return the number of links moved onto the tracks the false positive was linked to."""
+        return sum(1 for _, _, instead, _ in self.moved_links if instead)
 
     @property
     def n_links_dropped(self) -> int:
-        """Return the number of removed links."""
-        return len(self.dropped_links)
+        """Return the number of links to a false positive that was linked to no track (removed)."""
+        return sum(1 for _, _, instead, _ in self.moved_links if not instead)
 
 
 @dataclass
@@ -192,8 +198,9 @@ def select_verdicts(sessions: Sequence[ValidationSession], rule: str = CONFLICT_
 
     A validated verdict wins over a pending entry (links, flags, tags or notes without a verdict), which is taken
     from the first session that has one. Pre-filled entries count as described in the module docstring (entries
-    that build on each other are one opinion). Links to a track whose chosen verdict is a false positive are
-    removed.
+    that build on each other are one opinion). A link to a track whose chosen verdict is a false positive moves
+    onto the tracks the false positive is linked to in the session of the link, as within a session
+    (ValidationSession.relink_around()), so the individual stays whole; without such tracks it is removed.
 
     Args:
         sessions: Sessions of one run, highest priority first.
@@ -227,14 +234,23 @@ def select_verdicts(sessions: Sequence[ValidationSession], rule: str = CONFLICT_
         chosen[key] = SelectedVerdict(verdict, session, contributors, candidates, conflict)
 
     false_positives = {key for key, sel in chosen.items() if sel.verdict.validated and sel.verdict.false_positive}
-    dropped = []
+    moved = []
     for key, sel in chosen.items():
+        if key in false_positives:
+            continue  # a false positive is no member: its links are not exported
         links = parse_links(sel.verdict.same_individual_as)
-        kept = [tid for tid in links if (key[0], key[1], tid) not in false_positives]
-        if len(kept) < len(links):
-            dropped.extend((key, tid, sel.session) for tid in links if tid not in kept)
-            sel.verdict.same_individual_as = join_links(kept)
-    return VerdictSelection(chosen, dropped)
+        if not any((key[0], key[1], tid) in false_positives for tid in links):
+            continue
+        kept: list[str] = []
+        for tid in links:
+            if (key[0], key[1], tid) not in false_positives:
+                kept.append(tid)
+                continue
+            instead = _linked_around((key[0], key[1], tid), sel.session, false_positives, {key})
+            moved.append((key, tid, instead, sel.session))
+            kept.extend(instead)
+        sel.verdict.same_individual_as = join_links(kept)
+    return VerdictSelection(chosen, moved)
 
 
 def export_validated_sessions(
@@ -249,7 +265,8 @@ def export_validated_sessions(
     The folder '<final_stem>_validated_multi_<time>/' holds the CSV of the same name (the columns of the
     single-session export plus MULTI_COLUMNS), 'verdict_conflicts.csv' (every track validated in several
     sessions, one row per session), 'provenance.json' (rule, session order, checksums, counts and the
-    removed links, see select_verdicts()) and 'validation_sessions/' with copies of the session CSVs,
+    moved or removed links to false positives, see select_verdicts()) and 'validation_sessions/' with copies of
+    the session CSVs,
     JSONs and histories, which are the files the CSV is computed from.
 
     Args:
@@ -287,7 +304,8 @@ def export_validated_sessions(
         csv_path = folder / f"{folder.name}.csv"
         exported.write_csv(csv_path)
         _conflicts_frame(run, selection).write_csv(folder / _CONFLICTS_FILE)
-        counts = {"n_tracks": run.tracks.height, **counts, "n_links_dropped": selection.n_links_dropped}
+        counts = {"n_tracks": run.tracks.height, **counts, "n_links_moved": selection.n_links_moved,
+                  "n_links_dropped": selection.n_links_dropped}
         taxonomy_differs = len({(s.meta["taxonomy"] or {}).get("sha256") for s in sessions}) > 1
         provenance = {
             "exported": now_iso(),
@@ -302,8 +320,11 @@ def export_validated_sessions(
             "custom_taxa": _custom_taxa(sessions),
             "morphospecies": _morphospecies(sessions),
             "counts": counts,
-            "links_dropped": [{**dict(zip(TRACK_KEY_COLUMNS, key, strict=True)), "linked_track_id": tid,
-                               "validation_session": session.stem} for key, tid, session in selection.dropped_links],
+            "links_to_false_positives": [
+                {**dict(zip(TRACK_KEY_COLUMNS, key, strict=True)), "false_positive_track_id": tid,
+                 "linked_instead": instead, "validation_session": session.stem}
+                for key, tid, instead, session in selection.moved_links
+            ],
         }
         (folder / _PROVENANCE_FILE).write_text(json.dumps(provenance, indent=2, ensure_ascii=False),
                                                encoding="utf-8")
@@ -646,6 +667,27 @@ def _earlier_tracks(selection: VerdictSelection, run: ValidationRun) -> dict[Tra
             if i:
                 earlier[key] = [member[2] for member in ordered[:i]]
     return earlier
+
+
+def _linked_around(false_positive: TrackKey, session: ValidationSession, false_positives: set[TrackKey],
+                   seen: set[TrackKey]) -> list[str]:
+    """Return the IDs of the tracks a false positive is linked to in 'session', past further false positives.
+
+    The tracks the link of 'session' moves onto (see select_verdicts()); 'seen' holds the tracks already passed.
+    """
+    seen.add(false_positive)
+    entry = session.verdict(false_positive)
+    instead: list[str] = []
+    for track_id in parse_links(entry.same_individual_as if entry is not None else None):
+        other = (false_positive[0], false_positive[1], track_id)
+        if other in seen:
+            continue
+        if other in false_positives:
+            instead.extend(_linked_around(other, session, false_positives, seen))
+        else:
+            seen.add(other)
+            instead.append(track_id)
+    return instead
 
 
 def _individuals(selection: VerdictSelection, run: ValidationRun) -> list[list[TrackKey]]:

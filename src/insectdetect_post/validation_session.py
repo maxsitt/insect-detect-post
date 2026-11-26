@@ -876,7 +876,8 @@ class ValidationSession:
 
         A false positive leaves its individual (see predecessors_of()) and no track may link to one. The tracks
         linking to 'key' link to its earlier tracks instead, whatever the time gap: the user linked them as one
-        individual. If 'key' linked to no track, their link to it is dropped.
+        individual. If 'key' linked to no track, their link to it is dropped. The multi-session export and pre-fill
+        apply the same rule to a false positive of another session (validation_multi.select_verdicts()).
 
         Returns:
             '(later track, earlier tracks it now links to)' per changed track, an empty list if its link was dropped.

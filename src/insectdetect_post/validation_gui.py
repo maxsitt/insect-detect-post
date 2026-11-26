@@ -143,6 +143,7 @@ from insectdetect_post.constants import (
     COLOR_GROUP_PROCESSING,
     COLOR_GROUP_VALIDATION,
     COLOR_VERDICT,
+    MARK_FLAG_MULTIPLE_INDIVIDUALS,
     SETTING_COLUMN,
     SETTINGS_APP,
     SETTINGS_ORG,
@@ -2203,9 +2204,13 @@ class MultiExportDialog(QDialog):
                              f"({_fmt_conflict_counts(counts, n)}); verdict_conflicts.csv lists all their verdicts.")
             else:
                 lines.append("No track is validated in more than one of these sessions.")
-            if selection.n_links_dropped:
-                lines.append("Same-individual links to a track whose verdict is 'not an arthropod' are left out: "
-                             f"{selection.n_links_dropped} (listed in provenance.json).")
+            if selection.moved_links:
+                moved, dropped = selection.n_links_moved, selection.n_links_dropped
+                lines.append("Same-individual links to a track whose verdict is 'not an arthropod': "
+                             + (f"{moved} moved to the tracks it was linked to, as within a session" if moved else "")
+                             + ("; " if moved and dropped else "")
+                             + (f"{dropped} left out (it was linked to no track)" if dropped else "")
+                             + " (listed in provenance.json).")
         self.checks_label.setText("<br>".join(lines))
         self.export_btn.setEnabled(not errors and bool(sessions))
         self._update_move_buttons()
@@ -3360,7 +3365,7 @@ class VerdictPanel(QWidget):
             text += f" · determined by {html.escape(self._author)}"
         conflict = self._link_conflict() if self._link_allowed() else None
         if conflict:
-            text += (f" · <b style='color:{COLOR_VERDICT['corrected']}'>⚠ ID {conflict[0]} determined as "
+            text += (f" · <b style='color:{COLOR_VERDICT['corrected']}'>⚠ {conflict[0]} determined as "
                      f"{conflict[3]} ({conflict[1]})</b>")
         text += prefill
         self.status_label.setText(text)
@@ -3438,15 +3443,22 @@ class VerdictPanel(QWidget):
         return [c for c in self._link_candidates if str(c["track_id"]) in links]
 
     def _link_conflict(self) -> tuple[str, str, str, str] | None:
-        """Return '(track_id, rank, own name, other name)' of the first contradicting group member."""
-        for member in self._group_others():
+        """Return '(track, rank, own name, other name)' of the first contradicting group member (as
+        validation_stats.linked_track_conflicts()): 'track' is 'ID 5', or 'ID 5 (different taxa in track)' for a
+        track that may show the other taxon, which comes last."""
+        own_aggregate = has_qualifier(self._verdict.qualifier, ID_QUALIFIER_AGG)
+        for member in sorted(self._group_others(), key=lambda m: bool(m.get("note"))):
             other = member.get("human")
-            if not other or member.get("note"):  # different taxa in track: may show another taxon
+            if not other:
                 continue
             for rank in (*VALIDATION_RANKS, MORPHOSPECIES_KEY):
+                # An aggregate names a group of species, not the species it is named after
+                if rank == "species" and (own_aggregate or member.get("aggregate")):
+                    continue
                 a, b = self._verdict.val.get(rank), other.get(rank)
                 if a and b and a != INDET_LABEL and b != INDET_LABEL and a != b:
-                    return str(member["track_id"]), rank, a, b
+                    note = f" ({member['note']})" if member.get("note") else ""
+                    return f"ID {member['track_id']}{note}", rank, a, b
         return None
 
     def _render_links(self) -> None:
@@ -3504,8 +3516,8 @@ class VerdictPanel(QWidget):
                 self._member_tooltips[tid] = tip
             if m.get("warning"):
                 parts[-1] += f" <span style='color:{COLOR_VERDICT['corrected']}'>⚠ {m['warning']}</span>"
-            elif m.get("note"):
-                parts[-1] += f" <span style='color:{muted}'>({m['note']})</span>"
+            elif m.get("note"):  # different taxa in track, written out in the member tooltip
+                parts[-1] += f" <span style='color:{muted}'>{MARK_FLAG_MULTIPLE_INDIVIDUALS}</span>"
         first = next((m for m in self._link_group if m.get("start_time")), None)
         last = next((m for m in reversed(self._link_group) if m.get("end_time")), None)
         span = (f" · {_fmt_time(first['start_time'])[11:]}–{_fmt_time(last['end_time'])[11:]}"
@@ -4796,6 +4808,7 @@ class ValidationPage(QWidget):
                     "pred": None if self.session.blind else self.session.model_lineage(member),
                     "end_time": row.get("end_time"), "warning": "false positive" if false_positive else None,
                     "note": MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK].lower() if in_track else None,
+                    "aggregate": entry is not None and has_qualifier(entry.qualifier, ID_QUALIFIER_AGG),
                     "gap_s": self.run.link_gap(member, key),
                 })
         return candidates, group
@@ -5971,7 +5984,9 @@ class StatsDialog(QDialog):
         """
         super().__init__(parent)
         self.session = session
-        self.frame = sampled_tracks(session.to_frame())  # without the tracks added with their individual
+        # The statistics use the sample; the contradictions of linked tracks (a data check) every track
+        self.session_frame = session.to_frame()
+        self.frame = sampled_tracks(self.session_frame)  # without the tracks added with their individual
         self.model_rank = session.model_rank
         self.tables: dict[str, QTableWidget] = {}
         self._tab_tables: dict[QWidget, list[str]] = {}
@@ -6130,17 +6145,16 @@ class StatsDialog(QDialog):
         self._fill("verdicts", self._verdict_rows())
         if self.stratified:
             self._fill("strata", self._sample_rows())
-        conflicts = linked_track_conflicts(frame)
-        linked_col = frame.filter(pl.col("validated"))["same_individual_as"]
-        n_linked = int(linked_col.is_not_null().sum())
+        conflicts = linked_track_conflicts(self.session_frame)
+        n_linked = int(self.session_frame.filter(pl.col("validated"))["same_individual_as"].is_not_null().sum())
         self._fill("linked", conflicts, empty_text=(
-            f"No contradictions: the determinations of all {n_linked} linked tracks are consistent." if n_linked
+            "No contradictions: the linked tracks of every individual are determined consistently." if n_linked
             else "No validated track is linked as the same individual as another one ('Same individual', L)."
         ))
         self.tables["linked"].setToolTip(
-            f"{n_linked} validated track{'s' if n_linked != 1 else ''} linked as the same individual as another "
-            f"track · {conflicts.height} pair{'s' if conflicts.height != 1 else ''} with contradicting "
-            "determinations"
+            f"{conflicts.height} individual{'s' if conflicts.height != 1 else ''} whose tracks were determined "
+            f"differently (all tracks of the session, also those added with their individual) · "
+            f"{MARK_FLAG_MULTIPLE_INDIVIDUALS} different taxa in track: the track may show the other taxon"
         )
         self._fill("reliability", reliability_by_prob_bin(frame, rank, self.prob_edges, include_low, include_inc))
         taxa_cols = ["taxon", "n_validated", "n_correct", "n_wrong", "n_individuals", "n_false_positive", "precision",
@@ -6416,7 +6430,8 @@ class StatsDialog(QDialog):
                                  include_not_assessable=self.low_quality_cb.isChecked(),
                                  taxon_rank=self.rank_combo.currentData(),
                                  include_uncertain=self.uncertain_cb.isChecked(),
-                                 info=info, other_sessions=self.session_comparison)
+                                 info=info, other_sessions=self.session_comparison,
+                                 session_frame=self.session_frame)
         except OSError as e:
             QMessageBox.critical(self, "Export failed", str(e))
             return

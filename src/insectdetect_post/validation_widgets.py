@@ -73,7 +73,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from insectdetect_post.constants import COLOR_FLAG_LOW_QUALITY, COLOR_FLAG_SAME_INDIVIDUAL, COLOR_VERDICT
+from insectdetect_post.constants import (
+    COLOR_FLAG_LOW_QUALITY,
+    COLOR_FLAG_SAME_INDIVIDUAL,
+    COLOR_VERDICT,
+    MARK_FLAG_LOW_QUALITY,
+    MARK_FLAG_MULTIPLE_INDIVIDUALS,
+)
 from insectdetect_post.validation_session import DIFFERENT_TAXA_IN_CROPS, DIFFERENT_TAXA_IN_TRACK
 from insectdetect_post.validation_taxonomy import INDET_LABEL, VALIDATION_RANKS
 
@@ -119,7 +125,7 @@ _STATUS_ROLES = frozenset({Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipR
 # Track list: glyph per verdict type (None = not validated)
 _VERDICT_GLYPHS: dict[str | None, str] = {
     None: "○", "agree": "✓", "partial": "◐", "corrected": "✎", "false_positive": "✕",
-    # The flag mark next to the glyph tells them apart ('? ▾', '? ⁂')
+    # The flag mark next to the glyph tells them apart (MARK_FLAG_LOW_QUALITY, MARK_FLAG_MULTIPLE_INDIVIDUALS)
     "indeterminate": "?", "not_assessable": "?",
 }
 
@@ -1100,7 +1106,8 @@ class TrackListModel(QAbstractListModel):
         status = self._status(row["key"])
         if role == Qt.ItemDataRole.DisplayRole:
             glyph = _VERDICT_GLYPHS.get(status.verdict, "○")
-            quality = (" ⁂" if status.multiple else "") + (" ▾" if status.low_quality else "")
+            quality = ((f" {MARK_FLAG_MULTIPLE_INDIVIDUALS}" if status.multiple else "")
+                       + (f" {MARK_FLAG_LOW_QUALITY}" if status.low_quality else ""))
             where = f"{_device_label(row)}  ·  S{row['session_id']}  ·  ID {row['track_id']}{_link_label(row, status)}"
             return f"{glyph}{quality}  {where}  ·  {self._taxon_text(row, status)}"
         if role == Qt.ItemDataRole.ToolTipRole:

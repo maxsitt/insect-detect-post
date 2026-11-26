@@ -538,16 +538,17 @@ also once changed. For a re-check of your own consistency, start a session witho
   verdict of the highest one (*priority*, move a session up to let it win, e.g. an expert's session
   over an overview session), or the deepest taxon all its sessions agree on (*lowest common ancestor*,
   a track marked *not an arthropod* in one session and determined in another becomes not determinable).
-  Links, flags, tags and notes always come from the highest session. A track a session took over by
-  pre-filling is no second opinion on its source, also once changed (see below). Sessions of a run
-  processed again are refused.
+  Links, flags, tags and notes always come from the highest session; a link to a track another session
+  marked *not an arthropod* moves to the tracks it was linked to, so the individual stays whole. A track
+  a session took over by pre-filling is no second opinion on its source, also once changed (see below).
+  Sessions of a run processed again are refused.
   With one session selected, the button writes the same file as on the validation page.
 
 ``` text
 <run>/metadata/..._classified_final_validated_multi_<time>/
 ├── ..._classified_final_validated_multi_<time>.csv   # every track of the run, as the session export
 ├── verdict_conflicts.csv                             # every verdict of the tracks validated in several sessions
-├── provenance.json                                   # rule, session order, checksums, counts, removed links
+├── provenance.json                                   # rule, session order, checksums, counts, moved links
 └── validation_sessions/                              # copies of the session files the CSV is made from
 ```
 
