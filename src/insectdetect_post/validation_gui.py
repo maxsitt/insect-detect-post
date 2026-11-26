@@ -290,6 +290,7 @@ from insectdetect_post.validation_widgets import (
     TaxonCombo,
     ThumbnailCache,
     TrackListModel,
+    TrackRowDelegate,
     grid_rows_by_track,
 )
 
@@ -573,7 +574,7 @@ determinations are not copied automatically: <i>Apply determination</i> below <i
 qualifier and sex of the shown track to the other tracks of its individual. <i>Show all tracks</i> next to it
 shows the crops of every track of the individual, each track in its own rows, to check the links. Tracks marked as
 <i>Not an arthropod</i> (false positive) cannot be linked. In chronological order, tracks that could be linked to
-the shown track are highlighted in blue, the tracks of its individual in a lighter blue.</td></tr>
+the shown track are highlighted in blue; the tracks of its individual are marked with a blue bar on the left.</td></tr>
 <tr><td><b>Multiple individuals (M)</b></td>
 <td>More than one arthropod. <i>In crops</i>: several individuals inside the single crops; <i>in track</i>:
 one individual per crop, but the crops of the track show different taxa (a tracking error). <i>Same taxon in
@@ -4019,6 +4020,7 @@ class ValidationPage(QWidget):
         self.track_model.set_status_provider(self._status_of)
         self.track_view = QListView()
         self.track_view.setModel(self.track_model)
+        self.track_view.setItemDelegate(TrackRowDelegate(self.track_view))
         self.track_view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.track_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.track_view.setUniformItemSizes(True)
@@ -5521,7 +5523,7 @@ class ValidationPage(QWidget):
             self.track_model.set_link_highlight({})
             return
         group = set(self.session.group_of(key))
-        highlight = {other: ("linked", "") for other in group if other != key}
+        highlight = {member: ("linked", "") for member in group} if len(group) > 1 else {}
         for other, gap in self._link_partners.get(key, {}).items():
             if other in group or self._link_excluded(other):
                 continue

@@ -13,6 +13,7 @@ Classes:
     SingleImageView: One crop at integer magnification with a caption.
     RowStatus: State of one track row (verdict, flags, links, tags, notes).
     TrackListModel: List model over the validation queue with filters, search and sorting.
+    TrackRowDelegate: Track list row with a bar marking the shown track's individual.
     TaxonCombo: Editable combo box with a type-ahead completer for one rank.
 
 Functions:
@@ -37,6 +38,7 @@ from PySide6.QtCore import (
     QPersistentModelIndex,
     QPoint,
     QPointF,
+    QRect,
     QRunnable,
     QSize,
     Qt,
@@ -44,6 +46,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QIcon,
     QImage,
@@ -138,8 +141,11 @@ _NO_TAXON_TEXTS = {"false_positive": "false positive", "indeterminate": INDET_LA
 _LINK_GLYPH_FIRST = "↱"
 LINK_GLYPH_NEXT = "↳"
 
-# Track list: opacity (0-255) of the tint on the shown track's link candidates and on the tracks linked to it
-_LINK_HIGHLIGHT_ALPHA = {"candidate": 120, "linked": 60}
+# Track list: opacity (0-255) of the tint on the shown track's link candidates
+_LINK_CANDIDATE_ALPHA = 120
+
+# Track list: width (px) of the bar in the link color marking the tracks of the shown track's individual
+_INDIVIDUAL_BAR_WIDTH = 4
 
 
 class _ThumbnailSignals(QObject):
@@ -949,6 +955,7 @@ class TrackListModel(QAbstractListModel):
     """
 
     KeyRole = Qt.ItemDataRole.UserRole + 1
+    IndividualRole = Qt.ItemDataRole.UserRole + 2  # the track belongs to the shown track's individual
     FILTERS = ("all", "todo", "done", "agree", "indeterminate", "corrected", "uncertain", "false_positive", "linked",
                "link_candidates", "multiple", "low_quality", "tagged", "notes", "prefilled", "added")
     # Sort mode -> row field, highest first; ties see _tie_break()
@@ -974,10 +981,11 @@ class TrackListModel(QAbstractListModel):
         self._link_highlight: dict[tuple, tuple[str, str]] = {}
 
     def set_link_highlight(self, highlight: dict[tuple, tuple[str, str]]) -> None:
-        """Set the tracks to tint for the shown track ('key -> (kind, tooltip line)') and repaint the changed rows.
+        """Set the tracks to highlight for the shown track ('key -> (kind, tooltip line)') and repaint the changed rows.
 
-        The kind is 'candidate' (could be linked) or 'linked' (same individual), see _LINK_HIGHLIGHT_ALPHA.
-        data() highlights them in CHRONO_SORTS only, so a change of the sort shows or hides them without a call.
+        The kind is 'candidate' (could be linked: tinted, in CHRONO_SORTS only, so a change of the sort shows or
+        hides them without a call) or 'linked' (same individual, the shown track included: a bar, see
+        TrackRowDelegate).
         """
         changed = {key for key in self._link_highlight.keys() | highlight.keys()
                    if self._link_highlight.get(key) != highlight.get(key)}
@@ -1151,13 +1159,16 @@ class TrackListModel(QAbstractListModel):
         row = self._rows[index.row()]
         if role == self.KeyRole:
             return row["key"]
-        kind, link_tip = self._link_highlight.get(row["key"], (None, None)) if self._sort in self.CHRONO_SORTS \
-            else (None, None)
+        kind, link_tip = self._link_highlight.get(row["key"], (None, None))
+        if kind == "candidate" and self._sort not in self.CHRONO_SORTS:
+            kind, link_tip = None, None
+        if role == self.IndividualRole:
+            return kind == "linked"
         if role == Qt.ItemDataRole.BackgroundRole:
-            if kind is None:
+            if kind != "candidate":
                 return None
             tint = QColor(COLOR_FLAG_SAME_INDIVIDUAL)
-            tint.setAlpha(_LINK_HIGHLIGHT_ALPHA[kind])
+            tint.setAlpha(_LINK_CANDIDATE_ALPHA)
             return tint
         if role not in _STATUS_ROLES:
             return None  # only these roles need the status
@@ -1196,6 +1207,34 @@ class TrackListModel(QAbstractListModel):
                 return QColor(COLOR_FLAG_LOW_QUALITY)
             return None
         return None
+
+
+class TrackRowDelegate(QStyledItemDelegate):
+    """Paints a track list row with a bar in the link color at its left edge if it belongs to the shown track's
+    individual (TrackListModel.IndividualRole).
+
+    The text of every row moves right by the bar's width, so the bar never covers it; background and selection
+    still fill the whole row.
+    """
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width() + _INDIVIDUAL_BAR_WIDTH, hint.height())  # room for the moved text
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem,
+              index: QModelIndex | QPersistentModelIndex) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = option.widget  # type: ignore[attr-defined]
+        style = widget.style() if widget is not None else QApplication.style()
+        rect = QRect(opt.rect)  # type: ignore[attr-defined]
+        style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, widget)
+        opt.rect = rect.adjusted(_INDIVIDUAL_BAR_WIDTH, 0, 0, 0)  # type: ignore[attr-defined]
+        opt.backgroundBrush = QBrush()  # type: ignore[attr-defined]  # drawn above, not twice
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        if index.data(TrackListModel.IndividualRole):
+            painter.fillRect(rect.x(), rect.y(), _INDIVIDUAL_BAR_WIDTH, rect.height(),
+                             QColor(COLOR_FLAG_SAME_INDIVIDUAL))
 
 
 class TaxonCombo(QComboBox):
