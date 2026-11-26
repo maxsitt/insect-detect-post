@@ -26,6 +26,7 @@ Functions:
 
 from __future__ import annotations
 
+import bisect
 import html
 import logging
 import re
@@ -289,6 +290,7 @@ from insectdetect_post.validation_widgets import (
     TaxonCombo,
     ThumbnailCache,
     TrackListModel,
+    grid_rows_by_track,
 )
 
 # Create module-level logger
@@ -302,6 +304,7 @@ _SETTINGS_KEY_SINGLE_ZOOM = "validation/single_zoom"  # 'fit' or a factor of SIN
 _SETTINGS_KEY_AUTO_ADVANCE = "validation/auto_advance"
 _SETTINGS_KEY_PLAYBACK_MS = "validation/playback_ms"
 _SETTINGS_KEY_COMPARE = "validation/compare_strip"
+_SETTINGS_KEY_SHOW_ALL = "validation/show_all_tracks"  # show the crops of all tracks of the shown track's individual
 _SETTINGS_KEY_SORT = "validation/list_sort"
 _SETTINGS_KEY_SORT_REVERSE = "validation/list_sort_reverse"  # sort direction reversed (reset by a sort change)
 _SETTINGS_KEY_TAXON_SOURCE = "validation/list_taxon_source"  # TrackListModel.TAXON_SOURCES
@@ -444,6 +447,9 @@ _COMPARE_CELL = 96
 # Comparison strip: tracks of the same predicted taxon (most confident first)
 _COMPARE_SAME_TAXON_MAX = 10
 
+# Crop grid with 'Show all tracks': alpha of the link color tinting the shown track's crops
+_SHOWN_TRACK_TINT_ALPHA = 60
+
 # Delay before a changed verdict is written to disk
 _AUTOSAVE_DELAY_MS = 500
 
@@ -564,9 +570,10 @@ The button is filled while the track belongs to an individual, and <b>L</b> then
 the tracks before and after it stay linked. To link several tracks at once or tracks further apart, select them
 and press <b>L</b> (see <i>Batch</i> below). Linked tracks share an <i>individual_id</i> in the export, their
 determinations are not copied automatically: <i>Apply determination</i> below <i>Same individual</i> writes taxon,
-qualifier and sex of the shown track to the other tracks of its individual. Tracks marked as <i>Not an arthropod</i>
-(false positive) cannot be linked. In chronological order, tracks that could be linked to the shown track are
-highlighted in blue, the tracks of its individual in a lighter blue.</td></tr>
+qualifier and sex of the shown track to the other tracks of its individual. <i>Show all tracks</i> next to it
+shows the crops of every track of the individual, each track in its own rows, to check the links. Tracks marked as
+<i>Not an arthropod</i> (false positive) cannot be linked. In chronological order, tracks that could be linked to
+the shown track are highlighted in blue, the tracks of its individual in a lighter blue.</td></tr>
 <tr><td><b>Multiple individuals (M)</b></td>
 <td>More than one arthropod. <i>In crops</i>: several individuals inside the single crops; <i>in track</i>:
 one individual per crop, but the crops of the track show different taxa (a tracking error). <i>Same taxon in
@@ -2507,6 +2514,7 @@ class VerdictPanel(QWidget):
         tag_removal_requested(str): 'Delete' was chosen for a tag.
         morphospecies_overview_requested(): The button next to the morphospecies field was pressed.
         jump_requested(str): Track ID of the same device and session to show.
+        show_all_toggled(bool): 'Show all tracks' (of the individual in the crop view) was toggled.
     """
     verdict_changed = Signal(object)
     notes_changed = Signal(str)
@@ -2522,6 +2530,7 @@ class VerdictPanel(QWidget):
     link_requested = Signal()
     apply_to_linked_requested = Signal()
     jump_requested = Signal(str)
+    show_all_toggled = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Initialize the verdict panel.
@@ -2733,6 +2742,11 @@ class VerdictPanel(QWidget):
         self.apply_linked_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.apply_linked_btn.clicked.connect(self.apply_to_linked_requested.emit)
         link_rows.addWidget(self.apply_linked_btn, 1, 0)
+        self.show_all_btn = _CompactButton("Show all tracks")
+        self.show_all_btn.setCheckable(True)
+        self.show_all_btn.setFont(small_font)
+        self.show_all_btn.toggled.connect(self.show_all_toggled.emit)
+        link_rows.addWidget(self.show_all_btn, 1, 1, Qt.AlignmentFlag.AlignLeft)
         self.individual_row = _ChipRow(self.fontMetrics().lineSpacing())
         self.individual_label = QLabel("")
         self.individual_label.setTextFormat(Qt.TextFormat.RichText)
@@ -3060,6 +3074,20 @@ class VerdictPanel(QWidget):
         self._link_order_hint = order_hint
         if not self._loading:
             self._render_links()
+
+    def set_show_all(self, checked: bool, n_tracks: int) -> None:
+        """Show the state of 'Show all tracks' for an individual of 'n_tracks' tracks in the queue.
+
+        Enabled from 2 tracks; a disabled button shows off, while the setting itself stays on.
+        """
+        self.show_all_btn.blockSignals(True)  # a shown state, not a toggle
+        self.show_all_btn.setChecked(checked and n_tracks > 1)
+        self.show_all_btn.blockSignals(False)
+        self.show_all_btn.setEnabled(n_tracks > 1)
+        self.show_all_btn.setToolTip(
+            f"Show the crops of all {n_tracks} tracks of this individual, each track in its own rows; "
+            "the verdict stays on the shown track" if n_tracks > 1
+            else "Disabled · this track has no linked tracks in your queue")
 
     def refresh_theme(self) -> None:
         """Recompute the mixed colors and re-render colored rich texts."""
@@ -3866,6 +3894,10 @@ class ValidationPage(QWidget):
         self._current: TrackKey | None = None
         self._image_rows: list[dict[str, Any]] = []
         self._single_index = 0
+        self._show_all = bool(_settings().value(_SETTINGS_KEY_SHOW_ALL, False, type=bool))
+        self._grid_tracks: list[TrackKey] = []
+        self._crops_by_track: list[list[dict[str, Any]]] = []
+        self._grid_positions: list[int] = []
         self._view_mode = "grid"
         self._grid_zoom: GridZoom = ("px", GRID_ZOOM_STEPS[2])
         self._single_zoom: int | str = FIT
@@ -4013,7 +4045,7 @@ class ValidationPage(QWidget):
         self.grid_mode_btn.setToolTip("All crops of the track (Esc)")
         self.single_mode_btn = _CompactButton("Single")
         self.single_mode_btn.setCheckable(True)
-        self.single_mode_btn.setToolTip("One crop, magnified without smoothing (double-click or Enter on a crop)")
+        self.single_mode_btn.setToolTip("One crop, magnified without smoothing (double-click a crop)")
         mode_group = QButtonGroup(self)
         mode_group.setExclusive(True)
         mode_group.addButton(self.grid_mode_btn)
@@ -4071,8 +4103,9 @@ class ValidationPage(QWidget):
         self.grid_view = CropGridView()
         self.grid_view.setModel(self.grid_model)
         self.grid_view.zoom_requested.connect(self._zoom_by)
-        self.grid_view.open_requested.connect(self._open_single)
+        self.grid_view.open_requested.connect(lambda row: self._open_single(self._crop_at(row)))
         self.grid_view.selectionModel().currentChanged.connect(self._on_grid_current_changed)
+        self.grid_view.columns_changed.connect(self._on_grid_columns_changed)
         self.image_stack.addWidget(self.grid_view)
         self.single_view = SingleImageView()
         self.single_view.zoom_requested.connect(self._zoom_by)
@@ -4146,6 +4179,7 @@ class ValidationPage(QWidget):
         self.verdict_panel.apply_to_linked_requested.connect(self._apply_determination_to_linked)
         self.verdict_panel.link_requested.connect(self._toggle_link)
         self.verdict_panel.jump_requested.connect(self._on_link_jump)
+        self.verdict_panel.show_all_toggled.connect(self._on_show_all_toggled)
         right_layout.addWidget(
             create_groupbox("Your verdict", COLOR_GROUP_VALIDATION, self.verdict_panel)  # type: ignore[arg-type]
         )
@@ -4651,6 +4685,7 @@ class ValidationPage(QWidget):
         self._link_candidates, self._link_group = self._link_context(key)
         self.verdict_panel.set_link_context(self._link_candidates, self._link_group,
                                             order_hint=self.sort_combo.currentData() not in TrackListModel.CHRONO_SORTS)
+        self._after_link_context()
         self._update_link_highlight()
         self.verdict_panel.load(model, self.session.verdict(key), self.session.model_rank,
                                 self.session.recent_lineages())
@@ -4681,53 +4716,114 @@ class ValidationPage(QWidget):
                                       for c in next_images["crop_path"].to_list()[:_PREFETCH_NEXT_CROPS]) if p]
             self._cache.prefetch(paths)
 
+    def _crop_tracks(self, key: TrackKey) -> list[TrackKey]:
+        """Return the tracks whose crops the grid shows for 'key': with 'Show all tracks' every track of its
+        individual in the queue (in time order), else 'key' alone."""
+        members = [m["key"] for m in self._link_group if m.get("in_queue")] if self._current == key else []
+        return members if self._show_all and len(members) > 1 and key in members else [key]
+
     def _load_crops(self, key: TrackKey, keep: int | None = None) -> None:
         """Show the crops of a track in the grid and single view, including dropped ones if shown.
 
+        With 'Show all tracks' the crops of every track of its individual in the queue (see _crop_tracks()), each
+        track starting a new grid row, the shown track tinted; the single view and playback run through all.
+
         Args:
             key: Track.
-            keep: Row of the shown crops to stay on (by its timestamp, else the nearest crop still shown);
-                None starts at the first crop.
+            keep: Crop to stay on (index into the shown crops: by its track and timestamp, else the nearest crop
+                still shown); None starts at the first crop of 'key'.
         """
         if self.run is None:
             return
-        n_dropped = self.run.n_dropped(key)
+        tracks = self._crop_tracks(key)
+        several = len(tracks) > 1
+        self._grid_tracks = tracks
+        n_dropped = sum(self.run.n_dropped(track) for track in tracks)
         self.dropped_btn.setText(f"Dropped ({n_dropped})")
         self.dropped_btn.setEnabled(n_dropped > 0)
         previous = self._image_rows
-        images = self.run.images_for(key, dropped=self._show_dropped)
-        self._image_rows = []
-        for img in images.to_dicts():
-            path = self.run.crop_abs_path(img.get("crop_path"))
-            dropped = img.get("drop_reason") is not None
-            self._image_rows.append({
-                "path": str(path) if path else "",
-                "label": ("✕ " if dropped else "") + _fmt_time(img.get("timestamp"))[11:19],
-                "tooltip": self._crop_tooltip(img), "data": img,
-                **({"foreground": _error_color(), "dropped": True} if dropped else {}),
-            })
-        self.grid_model.set_images(self._image_rows)
+        tint = QColor(COLOR_FLAG_SAME_INDIVIDUAL)
+        tint.setAlpha(_SHOWN_TRACK_TINT_ALPHA)
+        self._crops_by_track = []
+        for track in tracks:
+            crops: list[dict[str, Any]] = []
+            for img in self.run.images_for(track, dropped=self._show_dropped).to_dicts():
+                path = self.run.crop_abs_path(img.get("crop_path"))
+                dropped = img.get("drop_reason") is not None
+                time_text = _fmt_time(img.get("timestamp"))[11:19]
+                crops.append({
+                    "key": track, "path": str(path) if path else "",
+                    # The first crop of each track names it
+                    "label": ("✕ " if dropped else "") + (f"ID {track[2]} · {time_text}" if several and not crops
+                                                          else time_text),
+                    "tooltip": self._crop_tooltip(img, track), "data": img,
+                    **({"background": tint.name(QColor.NameFormat.HexArgb)} if several and track == key else {}),
+                    **({"foreground": _error_color(), "dropped": True} if dropped else {}),
+                })
+            self._crops_by_track.append(crops)
+        self._image_rows = [crop for crops in self._crops_by_track for crop in crops]
+        self._set_grid_rows()
         if self._view_mode == "grid":
             self._apply_zoom()
-        self.image_info_label.setText(f"{len(self._image_rows)} crops - click one for details, double-click to enlarge")
-        row = 0
+        self.image_info_label.clear()  # the current crop below fills it
+        # The first crop of the shown track, else the kept crop or the nearest one still shown (the later one on a tie)
+        row = next((i for i, r in enumerate(self._image_rows) if r["key"] == key), 0)
         if keep is not None and 0 <= keep < len(previous):
-            rows_by_time = {r["data"].get("timestamp"): i for i, r in enumerate(self._image_rows)}
-            # The same crop, else the nearest one still shown (the later one on a tie)
+            rows_by_crop = {(r["key"], r["data"].get("timestamp")): i for i, r in enumerate(self._image_rows)}
             for i in sorted(range(len(previous)), key=lambda i: (abs(i - keep), i < keep)):
-                if (timestamp := previous[i]["data"].get("timestamp")) in rows_by_time:
-                    row = rows_by_time[timestamp]
+                if (crop := (previous[i].get("key"), previous[i]["data"].get("timestamp"))) in rows_by_crop:
+                    row = rows_by_crop[crop]
                     break
         if self._image_rows:
-            index = self.grid_model.index(row)
+            index = self.grid_model.index(self._grid_positions[row])
             self.grid_view.setCurrentIndex(index)
-            if keep is None:
+            if keep is None and not several:
                 self.grid_view.scrollToTop()
             else:
-                self.grid_view.scrollTo(index)
+                self.grid_view.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtTop if keep is None
+                                        else QAbstractItemView.ScrollHint.EnsureVisible)
         if self.image_stack.currentWidget() is self.single_view:
             self._single_index = row
             self._show_single()
+
+    def _set_grid_rows(self) -> None:
+        """Fill the grid with the shown crops, each track of several starting a new grid row."""
+        several = len(self._crops_by_track) > 1
+        # Several tracks: a fixed scrollbar keeps the cells per row, and so the row breaks, stable
+        self.grid_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn if several
+                                                  else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        rows, self._grid_positions = grid_rows_by_track(self._crops_by_track, self.grid_view.columns())
+        self.grid_model.set_images(rows)
+
+    def _crop_at(self, grid_row: int) -> int:
+        """Return the index of the crop in a grid row (the nearest earlier crop for an empty cell)."""
+        return max(0, bisect.bisect_right(self._grid_positions, grid_row) - 1)
+
+    def _on_grid_columns_changed(self, _columns: int) -> None:
+        """Move the row breaks between the tracks after the width or the zoom of the grid changed."""
+        if len(self._crops_by_track) > 1:
+            self._set_grid_rows()
+            if self._image_rows:
+                crop = min(self._single_index, len(self._image_rows) - 1)
+                self.grid_view.setCurrentIndex(self.grid_model.index(self._grid_positions[crop]))
+
+    def _on_show_all_toggled(self, checked: bool) -> None:
+        """Show the crops of all tracks of the individual, or of the shown track only (remembered)."""
+        self._show_all = checked
+        _settings().setValue(_SETTINGS_KEY_SHOW_ALL, checked)
+        if self._current is not None:
+            self._stop_playback()
+            self._load_crops(self._current)
+
+    def _after_link_context(self) -> None:
+        """Update 'Show all tracks' and the crops after the individual of the shown track changed."""
+        if self._current is None:
+            return
+        n_tracks = sum(1 for m in self._link_group if m.get("in_queue"))
+        self.verdict_panel.set_show_all(self._show_all, n_tracks if len(self._link_group) > 1 else 1)
+        # Only for the track the grid shows: a newly shown track loads its crops next (_show_track())
+        if self._current in self._grid_tracks and self._crop_tracks(self._current) != self._grid_tracks:
+            self._load_crops(self._current, keep=self._single_index)
 
     def _on_dropped_toggled(self, checked: bool) -> None:
         """Show or hide the crops the run's crop filter dropped, staying on the shown crop."""
@@ -4746,14 +4842,27 @@ class ValidationPage(QWidget):
             return f"detection confidence {img.get('confidence'):g} < {threshold:g}"
         return f"prediction probability {img.get('bioclip_top1_prob'):g} < {threshold:g}"
 
-    def _crop_tooltip(self, img: dict[str, Any]) -> str:
-        """Return the crop tooltip: drop reason, file, time, the model's 1st choice (not when blind) and size."""
+    def _model_hidden(self, track: TrackKey | None) -> bool:
+        """Return whether the model's choices on a track's crops are hidden (blind): while the shown track is not
+        determined, and for another track of the individual not validated yet."""
+        if self.verdict_panel.blind_hidden:
+            return True
+        if self.session is None or not self.session.blind or track is None or track == self._current:
+            return False
+        entry = self.session.verdict(track)
+        return entry is None or not entry.validated
+
+    def _crop_tooltip(self, img: dict[str, Any], track: TrackKey | None = None) -> str:
+        """Return the crop tooltip: drop reason, track (of several), file, time, the model's 1st choice (not when
+        blind) and size."""
         parts = [Path(img.get("crop_path") or "").name, _fmt_time(img.get("timestamp"))]
+        if track is not None and len(self._grid_tracks) > 1:
+            parts.insert(0, f"Track {track[2]}")
         if reason := self._drop_reason(img):
             parts.insert(0, f"Dropped by the crop filter: {reason}")
         top1 = next((img[c] for c in img if c.startswith("bioclip_top1_") and not c.endswith("_prob") and img[c]),
                     None)
-        if top1 and not self.verdict_panel.blind_hidden:
+        if top1 and not self._model_hidden(track):
             parts.append(f"1st choice: {top1} ({_fmt(img.get('bioclip_top1_prob'))})")
         if img.get("bbox_length_mm") is not None:
             parts.append(f"size ≈ {_fmt(img.get('bbox_length_mm'), 1)} × {_fmt(img.get('bbox_width_mm'), 1)} mm")
@@ -4772,7 +4881,7 @@ class ValidationPage(QWidget):
             # Crop texts name the model's choices: shown once determined
             self._crops_hidden = hidden
             for row in self._image_rows:
-                row["tooltip"] = self._crop_tooltip(row["data"])
+                row["tooltip"] = self._crop_tooltip(row["data"], row.get("key"))
             self.grid_model.refresh_rows()
             if self._image_rows:
                 if self.image_stack.currentWidget() is self.single_view:
@@ -4933,7 +5042,9 @@ class ValidationPage(QWidget):
         self._stop_playback()
         self._view_mode = "grid"
         self._apply_zoom()
-        self.grid_view.setCurrentIndex(self.grid_model.index(self._single_index))
+        if self._grid_positions:
+            crop = min(self._single_index, len(self._grid_positions) - 1)
+            self.grid_view.setCurrentIndex(self.grid_model.index(self._grid_positions[crop]))
         self.grid_view.setFocus()
 
     def _show_single(self) -> None:
@@ -4971,8 +5082,8 @@ class ValidationPage(QWidget):
     def _on_grid_current_changed(self, current: QModelIndex, _previous: QModelIndex) -> None:
         """Show the details of the crop that became current in the grid."""
         row = self.grid_model.row(current.row())
-        if row is not None:
-            self._single_index = current.row()
+        if row is not None and not row.get("pad"):
+            self._single_index = self._crop_at(current.row())
             self._show_image_info(row)
 
     def _show_image_info(self, row: dict[str, Any]) -> None:
@@ -4981,7 +5092,9 @@ class ValidationPage(QWidget):
         n_dropped = sum(1 for r in self._image_rows if r.get("dropped"))
         parts = [f"crop {self._single_index + 1} / {len(self._image_rows)}"
                  + (f" (incl. {n_dropped} dropped)" if n_dropped else ""), _fmt_time(img.get("timestamp"))]
-        slots = () if self.verdict_panel.blind_hidden else (("top1", "1st choice"), ("top2", "2nd choice"))
+        if len(self._grid_tracks) > 1 and row.get("key") is not None:
+            parts.insert(1, f"track {row['key'][2]}")
+        slots = () if self._model_hidden(row.get("key")) else (("top1", "1st choice"), ("top2", "2nd choice"))
         for slot, label in slots:
             name = next((img[c] for c in img
                          if c.startswith(f"bioclip_{slot}_") and not c.endswith("_prob") and img[c]), None)
@@ -5195,6 +5308,7 @@ class ValidationPage(QWidget):
         self._link_candidates, self._link_group = self._link_context(self._current)
         self.verdict_panel.set_link_context(self._link_candidates, self._link_group,
                                             order_hint=self.sort_combo.currentData() not in TrackListModel.CHRONO_SORTS)
+        self._after_link_context()
         if self.run is not None:
             self._populate_comparison(self._current, self.run.track_row(self._current) or {})
         self._sync_blind_visibility()
@@ -5387,6 +5501,7 @@ class ValidationPage(QWidget):
         self._link_candidates, self._link_group = self._link_context(key)
         self.verdict_panel.set_link_context(self._link_candidates, self._link_group,
                                             order_hint=self.sort_combo.currentData() not in TrackListModel.CHRONO_SORTS)
+        self._after_link_context()
         self.verdict_panel.load(self.session.model_lineage(key), self.session.verdict(key), self.session.model_rank,
                                 self.session.recent_lineages())
         self._show_prefill_note(key)

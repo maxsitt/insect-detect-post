@@ -8,7 +8,7 @@ Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 Classes:
     ThumbnailCache: Background thumbnail decoding with an LRU pixmap cache.
-    CropGridModel: List model over the crops of one track (lazy thumbnails).
+    CropGridModel: List model over the crops of one track or of several (lazy thumbnails).
     CropGridView: Icon-mode list view with zoom.
     SingleImageView: One crop at integer magnification with a caption.
     RowStatus: State of one track row (verdict, flags, links, tags, notes).
@@ -16,6 +16,7 @@ Classes:
     TaxonCombo: Editable combo box with a type-ahead completer for one rank.
 
 Functions:
+    grid_rows_by_track(): Crop grid rows of several tracks, each track starting a new grid row.
     parse_search(): Terms of a track list search.
     matches_search(): Whether a track matches every search term.
 """
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
@@ -245,7 +246,9 @@ class ThumbnailCache(QObject):
 
 
 class CropGridModel(QAbstractListModel):
-    """List model over the crops of one track, with lazily decoded thumbnails.
+    """List model over the crops of one track or of several (see grid_rows_by_track()), with lazily decoded thumbnails.
+
+    A row with 'pad' is an empty cell that ends a grid row: nothing is drawn, it cannot be selected.
 
     Pixmaps are built in physical pixels. ('px', n) only reduces crops larger than the cell,
     ('x', k) replicates pixels in a cell sized to the largest crop.
@@ -276,17 +279,18 @@ class CropGridModel(QAbstractListModel):
         cache.thumbnail_ready.connect(self._on_thumbnail_ready)
 
     def set_images(self, rows: list[dict[str, Any]]) -> None:
-        """Replace the images, each row needs 'path', 'label' and 'tooltip'."""
+        """Replace the images, each row needs 'path', 'label' and 'tooltip' (or 'pad'), optionally 'background'."""
         self.beginResetModel()
         self._rows = rows
         self._path_to_rows = {}
         self._clear_icons()
         for i, row in enumerate(rows):
-            self._path_to_rows.setdefault(row["path"], []).append(i)
-        self._max_side = max((self._cache.native_side(row["path"]) for row in rows), default=0)
+            if not row.get("pad"):
+                self._path_to_rows.setdefault(row["path"], []).append(i)
+        self._max_side = max((self._cache.native_side(path) for path in self._path_to_rows), default=0)
         self._update_placeholder()
         self.endResetModel()
-        self._cache.prefetch([row["path"] for row in rows[:200]])
+        self._cache.prefetch([row["path"] for row in rows[:200] if not row.get("pad")])
 
     def refresh_rows(self) -> None:
         """Repaint labels and tooltips after the rows were edited in place."""
@@ -336,10 +340,21 @@ class CropGridModel(QAbstractListModel):
     def rowCount(self, parent: QModelIndex | QPersistentModelIndex = QModelIndex()) -> int:  # noqa: B008
         return 0 if parent.isValid() else len(self._rows)
 
+    def flags(self, index: QModelIndex | QPersistentModelIndex) -> Qt.ItemFlag:
+        if index.isValid() and 0 <= index.row() < len(self._rows) and self._rows[index.row()].get("pad"):
+            return Qt.ItemFlag.NoItemFlags  # skipped by the arrow keys, never current
+        return super().flags(index)
+
     def data(self, index: QModelIndex | QPersistentModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         if not index.isValid() or not (0 <= index.row() < len(self._rows)):
             return None
         row = self._rows[index.row()]
+        if role == Qt.ItemDataRole.SizeHintRole:
+            return QSize(self._cell + 8, self._cell + 22)
+        if row.get("pad"):
+            return None
+        if role == Qt.ItemDataRole.BackgroundRole:
+            return QColor(row["background"]) if row.get("background") else None
         if role == Qt.ItemDataRole.DisplayRole:
             return row.get("label", "")
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -355,8 +370,6 @@ class CropGridModel(QAbstractListModel):
             if pixmap is None:
                 return self._missing if self._cache.failed(row["path"]) else self._loading
             return self._fit(row["path"], pixmap)
-        if role == Qt.ItemDataRole.SizeHintRole:
-            return QSize(self._cell + 8, self._cell + 22)
         return None
 
     def _fit(self, path: str, pixmap: QPixmap) -> QPixmap:
@@ -404,6 +417,29 @@ class CropGridModel(QAbstractListModel):
             self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DecorationRole])
 
 
+def grid_rows_by_track(tracks: Sequence[Sequence[dict[str, Any]]],
+                       columns: int) -> tuple[list[dict[str, Any]], list[int]]:
+    """Return the crop rows of several tracks for CropGridModel, each track starting a new grid row.
+
+    Args:
+        tracks: Crop rows per track, in display order.
+        columns: Cells per grid row (CropGridView.columns()).
+
+    Returns:
+        '(grid rows, grid row of each crop)': empty cells ('pad') fill the last grid row of every track
+        but the last one; the crops keep their order across the tracks.
+    """
+    grid: list[dict[str, Any]] = []
+    positions: list[int] = []
+    for i, crops in enumerate(tracks):
+        if i and grid and len(grid) % columns:
+            grid.extend({"pad": True} for _ in range(columns - len(grid) % columns))
+        for crop in crops:
+            positions.append(len(grid))
+            grid.append(crop)
+    return grid, positions
+
+
 class _CropDelegate(QStyledItemDelegate):
     """Paints the crop centered in the decoration area on whole physical pixels.
 
@@ -432,9 +468,11 @@ class CropGridView(QListView):
     Signals:
         zoom_requested(int): +1 / -1 zoom step.
         open_requested(int): Row to open in single-image mode.
+        columns_changed(int): The number of cells per grid row changed (width or zoom).
     """
     zoom_requested = Signal(int)
     open_requested = Signal(int)
+    columns_changed = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -452,7 +490,26 @@ class CropGridView(QListView):
         self.doubleClicked.connect(lambda idx: self.open_requested.emit(idx.row()))
         self.setItemDelegate(_CropDelegate(self))
         self._zoom: GridZoom = ("px", GRID_ZOOM_STEPS[2])
+        self._columns = 0
         self.set_zoom(self._zoom)
+
+    def columns(self) -> int:
+        """Return the number of cells per grid row.
+
+        Exact with the vertical scrollbar always shown: else the layout reserves its width only while it is needed.
+        """
+        return max(1, (self.viewport().width() - 1) // self.gridSize().width())
+
+    def _check_columns(self) -> None:
+        """Emit columns_changed() if the number of cells per row changed."""
+        columns = self.columns()
+        if columns != self._columns:
+            self._columns = columns
+            self.columns_changed.emit(columns)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._check_columns()
 
     def set_icon_side(self, side: int) -> None:
         """Fixed cell size: crops are reduced to fit, never enlarged."""
@@ -470,6 +527,7 @@ class CropGridView(QListView):
         self.setGridSize(QSize(side + 12, side + 26))
         if isinstance(model, CropGridModel):
             model.layoutChanged.emit()
+        self._check_columns()
 
     def cell_side(self) -> int:
         """Return the side (logical px) of a grid cell."""
