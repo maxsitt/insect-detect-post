@@ -14,6 +14,11 @@ Classes:
 
 Functions:
     make_bbox_square(): Expand bounding box to square while staying within image bounds.
+    read_image(): Read an image, also from paths with non-ASCII characters.
+    denormalize_boxes(): Convert normalized bounding boxes to pixel coordinates.
+    box_thickness(): Line width of the overlay bounding boxes for an image width.
+    draw_overlays(): Draw bounding boxes with label, confidence and track ID (overlay format).
+    draw_highlight(): Draw one thicker bounding box (selected detection).
     process_images(): Process images (cropping and/or overlays) with progress reporting.
 """
 
@@ -41,6 +46,9 @@ from insectdetect_post.exceptions import PipelineCancelled
 
 # Create module-level logger
 logger = logging.getLogger(__name__)
+
+# Line width of a highlighted bounding box, as multiple of the overlay box line width
+HIGHLIGHT_THICKNESS_FACTOR = 3
 
 
 @dataclass
@@ -137,12 +145,47 @@ def _put_outlined_text(
     cv2.putText(img, text, org, (255, 255, 255), font, size, font_weight)
 
 
-def _draw_overlays(
+def read_image(path: str | Path) -> np.ndarray | None:
+    """Read an image as BGR array, also from paths with non-ASCII characters (cv2.imread fails on Windows).
+
+    Returns:
+        Image array, None if the file is missing, unreadable or corrupt.
+    """
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+
+
+def denormalize_boxes(boxes_norm: np.ndarray, img_w: int, img_h: int) -> np.ndarray:
+    """Convert normalized [x_min, y_min, x_max, y_max] boxes (0-1) to pixel coordinates within the image."""
+    boxes = np.clip(np.asarray(boxes_norm, dtype=np.float64), 0, 1) * np.array([img_w, img_h, img_w, img_h])
+    return boxes.astype(np.int32)
+
+
+def box_thickness(img_w: int) -> int:
+    """Return the line width of the overlay bounding boxes for an image width."""
+    return 3 if img_w > 2000 else 2
+
+
+def draw_highlight(img: np.ndarray, box: Sequence[int]) -> None:
+    """Draw one bounding box in-place, thicker than the overlay boxes (marks the selected detection).
+
+    Args:
+        img: Image array to draw on.
+        box: Bounding box [x0, y0, x1, y1] in pixels.
+    """
+    x0, y0, x1, y1 = (int(v) for v in box)
+    cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 255), box_thickness(img.shape[1]) * HIGHLIGHT_THICKNESS_FACTOR)
+
+
+def draw_overlays(
     img: np.ndarray,
     boxes: np.ndarray,
     labels: Sequence[str],
-    confs: Sequence[float] | None,
-    track_ids: Sequence[int]
+    confs: Sequence[float | None] | None,
+    track_ids: Sequence[int | str]
 ) -> None:
     """Draw bounding boxes and text overlays in-place with adaptive positioning.
 
@@ -161,7 +204,7 @@ def _draw_overlays(
     font_size = 40 if big else 30
     font_weight = 500 if big else 400
     outline_radius = 2
-    box_thickness = 3 if big else 2
+    thickness = box_thickness(img_w)
     above_gap = 6 if big else 4
 
     for i, (x0, y0, x1, y1) in enumerate(boxes):
@@ -193,7 +236,7 @@ def _draw_overlays(
         _put_outlined_text(img, id_text, id_pos, font, font_size, font_weight, outline_radius)
 
         # Draw bounding box (red)
-        cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 255), box_thickness)
+        cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 255), thickness)
 
 
 def _batch_write_crops(crop_batch: list[tuple[Path, np.ndarray]]) -> list[bool]:
@@ -344,8 +387,7 @@ def process_images(
 
         # Denormalize bounding boxes using actual image dimensions
         boxes_norm = sub.select(["x_min", "y_min", "x_max", "y_max"]).to_numpy()
-        boxes = np.clip(boxes_norm, 0, 1) * np.array([img_w, img_h, img_w, img_h])
-        boxes = boxes.astype(np.int32)
+        boxes = denormalize_boxes(boxes_norm, img_w, img_h)
 
         labels = sub.get_column("label").to_list()
         track_ids = sub.get_column("track_id").to_list()
@@ -395,7 +437,7 @@ def process_images(
             ov_path = overlays_dir / f"{ts_name}_overlay{post_config.img_ext}"
 
             # Safe to draw in-place: crops (numpy views into img) are already written to disk above
-            _draw_overlays(img, boxes, labels, confs, track_ids)
+            draw_overlays(img, boxes, labels, confs, track_ids)
             cv2.imwrite(str(ov_path), img)
 
         local_stats["frames_processed"] = 1

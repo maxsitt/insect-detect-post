@@ -7,10 +7,11 @@ AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 Classes:
-    PipelineCancelled:  Raised when the user requests cancellation of a pipeline or inspection run.
-    UpdateError:        Raised when an update step fails and needs manual intervention.
-    ValidationRunError: Raised when a run directory cannot be used for validation.
-    RunSearchCancelled: Raised when the search for a run to validate was cancelled.
+    PipelineCancelled:    Raised when the user requests cancellation of a pipeline or inspection run.
+    UpdateError:          Raised when an update step fails and needs manual intervention.
+    ValidationRunError:   Raised when a run directory cannot be used for validation.
+    RunSearchCancelled:   Raised when the search for a run to validate was cancelled.
+    FrameSearchCancelled: Raised when the search for the full frames of a crop was cancelled.
 """
 
 from __future__ import annotations
@@ -30,3 +31,7 @@ class ValidationRunError(Exception):
 
 class RunSearchCancelled(Exception):
     """Raised when the search for a run to validate was cancelled."""
+
+
+class FrameSearchCancelled(Exception):
+    """Raised when the search for the full frames of a crop was cancelled."""

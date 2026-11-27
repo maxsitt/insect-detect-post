@@ -31,6 +31,9 @@ ISO_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S%.f"
 # Legacy timestamp format written to metadata, identical to the filename stem in that era
 LEGACY_TIMESTAMP_FORMAT = "%Y%m%d_%H-%M-%S.%6f"
 
+# Same format as LEGACY_TIMESTAMP_FORMAT, Python strftime dialect (%f, no "6" width modifier)
+LEGACY_TIMESTAMP_FORMAT_PY = "%Y%m%d_%H-%M-%S.%f"
+
 # Canonical timestamp format for normalizing regardless of source version
 CANONICAL_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S%.6f"
 

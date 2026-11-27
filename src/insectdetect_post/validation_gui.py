@@ -175,6 +175,7 @@ from insectdetect_post.log_utils import close_log_file, configure_logging, open_
 from insectdetect_post.pipeline_setup import resolve_and_validate_path
 from insectdetect_post.styled_button import StyledButton
 from insectdetect_post.update_button import UpdateButton
+from insectdetect_post.validation_frames import FrameLocator, open_full_frame
 from insectdetect_post.validation_multi import (
     CONFLICT_RULE_COMMON_ANCESTOR,
     CONFLICT_RULE_PRIORITY,
@@ -672,6 +673,9 @@ buttons)</td></tr>
 <tr><td><b>Ctrl+0</b> / <b>Ctrl+9</b></td>
 <td>Single view at 1:1 (one image pixel per screen pixel) / as large as fits</td></tr>
 <tr><td><b>Space</b></td><td>Play / pause the crops of the track (switches to the single view)</td></tr>
+<tr><td><b>O</b></td>
+<td>Full frame of the selected crop, its bounding box drawn thicker (the run's overlay, else the source frame);
+<b>Left / Right</b> step through the crops, <b>Esc</b> or <b>O</b> close</td></tr>
 </table>
 
 <h3>Window</h3>
@@ -3896,6 +3900,7 @@ class ValidationPage(QWidget):
         self._image_rows: list[dict[str, Any]] = []
         self._single_index = 0
         self._show_all = bool(_settings().value(_SETTINGS_KEY_SHOW_ALL, False, type=bool))
+        self._frame_locator: FrameLocator | None = None
         self._grid_tracks: list[TrackKey] = []
         self._crops_by_track: list[list[dict[str, Any]]] = []
         self._grid_positions: list[int] = []
@@ -4054,8 +4059,13 @@ class ValidationPage(QWidget):
         mode_group.addButton(self.single_mode_btn)
         self.grid_mode_btn.clicked.connect(lambda: self._set_view_mode("grid"))
         self.single_mode_btn.clicked.connect(lambda: self._set_view_mode("single"))
+        self.full_frame_btn = _CompactButton("Full frame")
+        self.full_frame_btn.setToolTip("Show the full frame of the selected crop with its bounding box (O)")
+        self.full_frame_btn.setEnabled(False)
+        self.full_frame_btn.clicked.connect(self.show_full_frame)
         zoom_row.addWidget(self.grid_mode_btn)
         zoom_row.addWidget(self.single_mode_btn)
+        zoom_row.addWidget(self.full_frame_btn)
         zoom_row.addSpacing(8)
         zoom_row.addWidget(QLabel("Zoom:"))
         self.zoom_slider = _ZoomSlider(Qt.Orientation.Horizontal)
@@ -4240,6 +4250,7 @@ class ValidationPage(QWidget):
 
         shortcut("Ctrl+0", lambda: self._open_single(self._single_index, zoom=1))
         shortcut("Ctrl+9", lambda: self._open_single(self._single_index, zoom=FIT))
+        shortcut("O", self.show_full_frame)
         shortcut("A", lambda: self.verdict_panel.agree_down_to(self.session.model_rank) if self.session else None)
         shortcut("F", self.verdict_panel.toggle_false_positive)
         shortcut("U", self.verdict_panel.toggle_indeterminate)
@@ -4277,6 +4288,8 @@ class ValidationPage(QWidget):
         self.run = run
         self.session = session
         self.taxonomy = taxonomy
+        frame_dir = session.meta["ui"].get("frame_dir")
+        self._frame_locator = FrameLocator(run, Path(frame_dir) if frame_dir else None)
         self.save_label.clear()
         self._show_dropped = False
         self.dropped_btn.blockSignals(True)
@@ -4764,6 +4777,7 @@ class ValidationPage(QWidget):
                 })
             self._crops_by_track.append(crops)
         self._image_rows = [crop for crops in self._crops_by_track for crop in crops]
+        self.full_frame_btn.setEnabled(bool(self._image_rows))
         self._set_grid_rows()
         if self._view_mode == "grid":
             self._apply_zoom()
@@ -5038,6 +5052,33 @@ class ValidationPage(QWidget):
             self._single_zoom = zoom
         self._view_mode = "single"
         self._apply_zoom()
+
+    @staticmethod
+    def _full_frame_caption(row: dict[str, Any]) -> str:
+        """Caption details of a crop in the full frame dialog: its tooltip without the crop file name.
+
+        The dialog names the frame it shows instead.
+        """
+        crop_name = Path(row["data"].get("crop_path") or "").name
+        return "   ·   ".join(part for part in row["tooltip"].split("\n") if part != crop_name)
+
+    def show_full_frame(self) -> None:
+        """Show the full frame of the current crop with its bounding boxes; afterwards stay on the crop shown last."""
+        locator = self._frame_locator
+        if locator is None or self.session is None or not self._image_rows:
+            return
+        self._stop_playback()
+        shown = open_full_frame(locator, self._image_rows, self._single_index, self._full_frame_caption, self)
+        if locator.custom_dir is not None:
+            self.session.set_ui("frame_dir", str(locator.custom_dir))
+        if shown is None or shown == self._single_index:
+            return
+        self._single_index = shown
+        if self._view_mode == "single":
+            self._show_single()
+        elif self._grid_positions:
+            self.grid_view.setCurrentIndex(self.grid_model.index(self._grid_positions[shown]))
+            self.grid_view.scrollTo(self.grid_model.index(self._grid_positions[shown]))
 
     def _close_single(self) -> None:
         """Return to the grid at the crop shown last."""

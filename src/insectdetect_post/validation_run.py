@@ -14,6 +14,9 @@ Classes:
 
 Functions:
     track_id_order(): Sort key of track IDs (numeric order).
+    frame_stem(): File name stem of the full frame a crop was cut from.
+    frame_stems(): Possible file name stems of the full frame of a crop (all metadata formats).
+    index_full_frames(): Find the full frames below a directory, by file name stem.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,6 +40,7 @@ from insectdetect_post.constants import (
     VALIDATION_SAME_INDIVIDUAL_WINDOW_S,
     OutputLayout,
 )
+from insectdetect_post.dataset_harmonizer import FILENAME_TIMESTAMP_FORMAT_PY, LEGACY_TIMESTAMP_FORMAT_PY
 from insectdetect_post.exceptions import RunSearchCancelled, ValidationRunError
 from insectdetect_post.metadata_processor import crop_filters
 from insectdetect_post.validation_taxonomy import VALIDATION_RANKS, file_provenance
@@ -52,11 +57,17 @@ _CLASSIFIED_SUFFIX = "_classified.csv"
 _SKIP_WALK_DIRS = {"images", "validation", "__pycache__", ".git"}
 
 # Per-image columns read (if present)
-_IMAGE_BASE_COLUMNS = [*TRACK_KEY_COLUMNS, "timestamp", "confidence", "x_min", "y_min", "x_max", "y_max",
+_IMAGE_BASE_COLUMNS = [*TRACK_KEY_COLUMNS, "timestamp", "label", "confidence", "x_min", "y_min", "x_max", "y_max",
                       "filename", "crop_path", "bioclip_top1_prob", "bioclip_top2_prob"]
 
 # Key columns as strings in every frame, so joins match
 _KEY_SCHEMA = dict.fromkeys(TRACK_KEY_COLUMNS, pl.String) | {SETTING_COLUMN: pl.String}
+
+# Crop file name stem: '<frame stem>_ID<track ID>_crop' (see image_processor.process_images())
+_CROP_STEM_RE = re.compile(r"^(?P<frame>.+)_ID[^_]+_crop$")
+
+# Words in the file names of images that are no full frames (as in DatasetContext.from_inspection())
+_NO_FULL_FRAME_WORDS = ("crop", "overlay", "timelapse")
 
 # Type alias of a track key: the values of TRACK_KEY_COLUMNS (device_id, session_id, track_id) as strings
 TrackKey = tuple[str, str, str]
@@ -104,6 +115,7 @@ class ValidationRun:
     )
     _by_taxon: dict[tuple[str, str], list[tuple[TrackKey, float | None]]] = field(default_factory=dict, repr=False)
     _best_crops: dict[tuple[TrackKey, str | None], Path | None] = field(default_factory=dict, repr=False)
+    _frame_rows: dict[tuple[str, str], list[int]] | None = field(default=None, repr=False)
 
     @staticmethod
     def find_final_csvs(root: Path, limit: int = 100, should_stop: Callable[[], bool] | None = None) -> list[Path]:
@@ -349,6 +361,33 @@ class ValidationRun:
         path = Path(crop_path)
         return path if path.is_absolute() else self.root / path
 
+    @property
+    def source_dir(self) -> Path | None:
+        """Source directory of the post-processing run (config snapshot), None if not recorded."""
+        source = self.config.get("source_path")
+        return Path(source) if isinstance(source, str) and source else None
+
+    @property
+    def overlays_dir(self) -> Path | None:
+        """Directory of the overlays saved by the run, None if the run saved none."""
+        path = OutputLayout(self.root).overlays_dir
+        return path if path.is_dir() else None
+
+    def overlay_path(self, stem: str) -> Path | None:
+        """Return the overlay of a full frame (by file name stem) if the run saved it, else None."""
+        overlays = self.overlays_dir
+        path = overlays / f"{stem}_overlay.jpg" if overlays is not None else None
+        return path if path is not None and path.is_file() else None
+
+    def frame_detections(self, device_id: str, timestamp: str) -> pl.DataFrame:
+        """Return the per-image rows of all detections in one full frame (incl. crops the crop filter dropped)."""
+        if self._frame_rows is None:
+            grouped = (self.images.with_row_index("_row").group_by(["device_id", "timestamp"])
+                       .agg(pl.col("_row")))
+            self._frame_rows = {(device, ts): rows for device, ts, rows in grouped.iter_rows()}
+        rows = self._frame_rows.get((device_id, timestamp))
+        return self.images[rows] if rows else self.images.clear()
+
     def best_crop(self, key: TrackKey, taxon: str | None = None) -> Path | None:
         """Return the crop of a track that shows 'taxon' with the highest classification probability.
 
@@ -581,6 +620,65 @@ class ValidationRun:
             "continents": list(filter_cfg.get("continents", [])),
             "taxa_filter": list(filter_cfg.get("taxa", [])),
         }
+
+
+def frame_stem(crop_path: str | Path | None) -> str | None:
+    """Return the file name stem of the full frame a crop was cut from, None for other file names.
+
+    The pipeline names crops '<frame stem>_ID<track ID>_crop.jpg', the frame stem being the frame's file name
+    or its formatted timestamp, so this matches the source frame and the overlay ('<frame stem>_overlay.jpg').
+    """
+    if not crop_path:
+        return None
+    match = _CROP_STEM_RE.match(Path(crop_path).stem)
+    return match["frame"] if match else None
+
+
+def frame_stems(img: dict[str, Any]) -> list[str]:
+    """Return the possible file name stems of the full frame of a crop (all metadata formats).
+
+    The candidates match the frame like the dataset inspection does. In order: the stem in the crop name (crops
+    cut by the pipeline, overlays), the 'filename' column (current metadata format), the timestamp as in current
+    file names (metadata without 'filename') and as in legacy file names (legacy timestamps, which the merged
+    metadata stores normalized). Crops copied from the source keep their own (possibly legacy) names, so the
+    timestamp candidates also cover them.
+
+    Args:
+        img: Per-image row of the crop ('crop_path', 'filename', 'timestamp').
+    """
+    stems = [frame_stem(img.get("crop_path"))]
+    if img.get("filename"):
+        stems.append(Path(str(img["filename"])).stem)
+    if (ts := _parse_ts(img.get("timestamp"))) is not None:
+        stems += [ts.strftime(FILENAME_TIMESTAMP_FORMAT_PY), ts.strftime(LEGACY_TIMESTAMP_FORMAT_PY)]
+    return list(dict.fromkeys(s for s in stems if s))
+
+
+def index_full_frames(root: Path, should_stop: Callable[[], bool] | None = None) -> dict[str, Path] | None:
+    """Find the full frames at or below a directory, by file name stem.
+
+    Full frames are the '.jpg' files without 'crop', 'overlay' or 'timelapse' in their name, as in
+    DatasetContext.from_inspection(). Of several frames with the same stem (e.g. a backup copy), the first in
+    sorted walk order is kept.
+
+    Args:
+        root: Directory to search.
+        should_stop: Checked before every directory, 'True' ends the walk.
+
+    Returns:
+        Frame path by stem (empty if none or 'root' is no directory), None if 'should_stop' ended the walk.
+    """
+    frames: dict[str, Path] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        if should_stop is not None and should_stop():
+            return None
+        dirnames.sort()
+        for name in sorted(filenames):
+            if name.endswith(".jpg") and not any(word in name for word in _NO_FULL_FRAME_WORDS):
+                path = Path(dirpath) / name
+                frames.setdefault(path.stem, path)
+    logger.info("Indexed %d full frames below '%s'", len(frames), root)
+    return frames
 
 
 def _drop_keyless_rows(frame: pl.DataFrame, source_name: str) -> pl.DataFrame:
