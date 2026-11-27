@@ -27,7 +27,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import cv2
 import polars as pl
 
 from insectdetect_post.asset_manager import ensure_asset
@@ -43,7 +42,7 @@ from insectdetect_post.constants import (
 )
 from insectdetect_post.dataset_context import CropOnlyEntry, DatasetContext
 from insectdetect_post.exceptions import PipelineCancelled
-from insectdetect_post.image_processor import PostConfig, process_images
+from insectdetect_post.image_processor import PostConfig, process_images, read_image
 from insectdetect_post.log_utils import close_log_file, open_log_file
 from insectdetect_post.metadata_processor import process_metadata_classified
 
@@ -505,7 +504,7 @@ class PipelineRunner:
                     return None
 
                 # Check for corrupt/unreadable image files
-                if cv2.imread(str(src_path)) is None:
+                if read_image(src_path) is None:
                     logger.warning("Corrupt crop file %s, skipping", src_path.name)
                     return None
 

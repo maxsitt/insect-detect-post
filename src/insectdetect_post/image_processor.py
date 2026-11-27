@@ -15,6 +15,7 @@ Classes:
 Functions:
     make_bbox_square(): Expand bounding box to square while staying within image bounds.
     read_image(): Read an image, also from paths with non-ASCII characters.
+    write_image(): Write an image, also to paths with non-ASCII characters.
     denormalize_boxes(): Convert normalized bounding boxes to pixel coordinates.
     box_thickness(): Line width of the overlay bounding boxes for an image width.
     draw_overlays(): Draw bounding boxes with label, confidence and track ID (overlay format).
@@ -146,7 +147,11 @@ def _put_outlined_text(
 
 
 def read_image(path: str | Path) -> np.ndarray | None:
-    """Read an image as BGR array, also from paths with non-ASCII characters (cv2.imread fails on Windows).
+    """Read an image as BGR array, also from paths with non-ASCII characters.
+
+    Replaces cv2.imread(), which fails on Windows for any path with non-ASCII characters (OpenCV opens files
+    with the narrow 'fopen'; see https://github.com/opencv/opencv/issues/4292): the file is read by numpy and
+    only decoded by OpenCV.
 
     Returns:
         Image array, None if the file is missing, unreadable or corrupt.
@@ -156,6 +161,28 @@ def read_image(path: str | Path) -> np.ndarray | None:
     except OSError:
         return None
     return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+
+
+def write_image(path: str | Path, img: np.ndarray) -> bool:
+    """Write an image, also to paths with non-ASCII characters (format from the file extension).
+
+    Replaces cv2.imwrite() for the same reason as read_image(): OpenCV only encodes, numpy writes the file.
+    The written file is identical to the one cv2.imwrite() writes.
+
+    Returns:
+        True if the file was written, False if encoding or writing failed (e.g. missing directory).
+
+    Raises:
+        cv2.error: If the file extension names no image format OpenCV can write, as with cv2.imwrite().
+    """
+    ok, data = cv2.imencode(Path(path).suffix, img)
+    if not ok:
+        return False
+    try:
+        data.tofile(str(path))
+    except OSError:
+        return False
+    return True
 
 
 def denormalize_boxes(boxes_norm: np.ndarray, img_w: int, img_h: int) -> np.ndarray:
@@ -251,9 +278,9 @@ def _batch_write_crops(crop_batch: list[tuple[Path, np.ndarray]]) -> list[bool]:
     results = []
     for out_path, crop in crop_batch:
         try:
-            ok = bool(cv2.imwrite(str(out_path), crop))
+            ok = write_image(out_path, crop)
             if not ok:
-                logger.error("Failed to write crop %s: imwrite returned False", out_path)
+                logger.error("Failed to write crop %s", out_path)
             results.append(ok)
         except Exception:
             logger.exception("Failed to write crop %s", out_path)
@@ -372,7 +399,7 @@ def process_images(
         if cancel_event.is_set():
             raise PipelineCancelled()
 
-        img = cv2.imread(str(img_path))
+        img = read_image(img_path)
         if img is None:
             logger.warning("Failed to read image %s (corrupt or unreadable), skipping", img_path)
             return {
@@ -438,7 +465,8 @@ def process_images(
 
             # Safe to draw in-place: crops (numpy views into img) are already written to disk above
             draw_overlays(img, boxes, labels, confs, track_ids)
-            cv2.imwrite(str(ov_path), img)
+            if not write_image(ov_path, img):
+                logger.error("Failed to write overlay %s", ov_path)
 
         local_stats["frames_processed"] = 1
 

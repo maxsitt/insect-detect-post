@@ -96,4 +96,9 @@ explicit = true
 line-length = 120
 
 [tool.ruff.lint]
-extend-select = ["E501"]
+extend-select = ["E501", "TID251"]
+
+# OpenCV fails silently on Windows for paths with non-ASCII characters (https://github.com/opencv/opencv/issues/4292)
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"cv2.imread".msg = "fails on Windows for non-ASCII paths, use image_processor.read_image()"
+"cv2.imwrite".msg = "fails on Windows for non-ASCII paths, use image_processor.write_image()"
