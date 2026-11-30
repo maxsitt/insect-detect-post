@@ -25,15 +25,27 @@ Functions:
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QEventLoop, QObject, QRectF, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QImage, QKeySequence, QPainter, QPaintEvent, QShortcut
+from PySide6.QtCore import QEventLoop, QObject, QPointF, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import (
+    QImage,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QResizeEvent,
+    QShortcut,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -45,12 +57,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from insectdetect_post.constants import VALIDATION_PLAYBACK_INTERVAL_DEFAULT_MS, VALIDATION_PLAYBACK_INTERVALS_MS
 from insectdetect_post.exceptions import FrameSearchCancelled
 from insectdetect_post.image_processor import denormalize_boxes, draw_highlight, draw_overlays, read_image
 from insectdetect_post.validation_run import ValidationRun, frame_stems, index_full_frames
+from insectdetect_post.validation_widgets import FIT, CompactButton
 
 # Create module-level logger
 logger = logging.getLogger(__name__)
+
+# Zoom steps of the full frame: reduced with smoothing below 1:1, whole factors (pixel blocks) above
+_ZOOM_STEPS = (1 / 8, 1 / 6, 1 / 4, 1 / 3, 1 / 2, 2 / 3, 1, 2, 3, 4, 6, 8)
 
 # Bounding box columns of the per-image rows
 _BOX_COLUMNS = ["x_min", "y_min", "x_max", "y_max"]
@@ -288,45 +305,243 @@ def ask_frame_directory(
 
 
 class _FrameCanvas(QWidget):
-    """A full frame scaled to fit (aspect kept, smoothed), or a text placeholder."""
+    """A full frame with zoom and pan, or a text placeholder.
+
+    The zoom is FIT or one of _ZOOM_STEPS, in physical screen pixels per image pixel (1 is 1:1 on scaled
+    displays too). Below 1:1 the frame is reduced with smoothing, from 1:1 up every image pixel is a block of
+    whole screen pixels. FIT reduces a large frame to the view and magnifies a small one by the largest whole
+    factor that fits. A new image keeps the zoom and the pan position.
+
+    Ctrl+wheel zooms toward the mouse pointer, the plain wheel emits 'navigate', dragging pans a frame larger
+    than the view, a double-click switches between FIT and 1:1 at the clicked point.
+
+    Signals:
+        zoom_changed(): The zoom or the scale it resolves to changed.
+        navigate(int): +1 / -1 for the next / previous frame (plain wheel).
+    """
+    zoom_changed = Signal()
+    navigate = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._image: QImage | None = None
         self._text = ""
+        self._zoom: float | str = FIT
+        self._scale = 1.0  # physical pixels per image pixel (FIT resolved)
+        self._offset = QPointF()  # top-left corner of the frame in physical pixels of the canvas
+        self._reduced: QImage | None = None  # frame reduced to a scale below 1, cached for panning
+        self._drag: tuple[QPointF, QPointF] | None = None  # mouse position and offset at the press
         self.setMinimumSize(200, 200)
 
+    @property
+    def has_image(self) -> bool:
+        """Whether an image is shown (not a text)."""
+        return self._image is not None
+
+    @property
+    def zoom(self) -> float | str:
+        """Zoom set (FIT or one of _ZOOM_STEPS)."""
+        return self._zoom
+
+    @property
+    def scale(self) -> float:
+        """Physical screen pixels per image pixel (FIT resolved)."""
+        return self._scale
+
+    def zoom_text(self) -> str:
+        """Return the zoom for display, e.g. 'Fit · 44 %', '1:1' or '4×'."""
+        s = self._scale
+        text = "1:1" if s == 1 else f"{int(s)}×" if s > 1 else f"{int(s * 100 + 0.5)} %"
+        return f"Fit · {text}" if self._zoom == FIT else text
+
     def set_image(self, image: QImage) -> None:
-        """Show an image."""
-        self._image = image
+        """Show an image at the current zoom and pan position."""
+        self._image = image.convertToFormat(QImage.Format.Format_RGB32)  # fast to draw
         self._text = ""
-        self.update()
+        self._reduced = None
+        self._apply_zoom(None)
 
     def set_text(self, text: str) -> None:
-        """Show a text instead of an image."""
+        """Show a text instead of an image (the zoom is kept for the next image)."""
         self._image = None
         self._text = text
+        self._reduced = None
+        self._drag = None
+        self.unsetCursor()
         self.update()
+        self.zoom_changed.emit()
+
+    def set_zoom(self, zoom: float | str, anchor: QPointF | None = None) -> None:
+        """Set the zoom (FIT or one of _ZOOM_STEPS).
+
+        Args:
+            zoom: New zoom.
+            anchor: Point (logical canvas coordinates) that stays in place, None for the center.
+        """
+        self._zoom = zoom if zoom == FIT or zoom in _ZOOM_STEPS else FIT
+        self._apply_zoom(anchor)
+
+    def zoom_step(self, delta: int, anchor: QPointF | None = None) -> None:
+        """Zoom to the next larger (delta > 0) or smaller step than the shown scale, if there is one."""
+        if self._image is None:
+            return
+        if delta > 0:
+            larger = [z for z in _ZOOM_STEPS if z > self._scale * (1 + 1e-9)]
+            if larger:
+                self.set_zoom(larger[0], anchor)
+        else:
+            smaller = [z for z in _ZOOM_STEPS if z < self._scale * (1 - 1e-9)]
+            if smaller:
+                self.set_zoom(smaller[-1], anchor)
+
+    def _apply_zoom(self, anchor: QPointF | None) -> None:
+        """Resolve the zoom for the image and the view size, zooming around 'anchor' (logical, None: center)."""
+        if self._image is None:
+            self.zoom_changed.emit()
+            return
+        dpr = self.devicePixelRatioF()
+        view_w, view_h = self._view_size()
+        center = QPointF(view_w / 2, view_h / 2)
+        point = QPointF(anchor.x() * dpr, anchor.y() * dpr) if anchor is not None else center
+        scale = self._fit_scale() if self._zoom == FIT else float(self._zoom)
+        if scale != self._scale:
+            image_point = (point - self._offset) / self._scale
+            self._offset = point - image_point * scale
+            self._scale = scale
+            self._reduced = None
+        self._clamp()
+        self.update()
+        self.zoom_changed.emit()
+
+    def _view_size(self) -> tuple[float, float]:
+        """Return the canvas size in physical pixels."""
+        dpr = self.devicePixelRatioF()
+        return self.width() * dpr, self.height() * dpr
+
+    def _shown_size(self) -> tuple[int, int]:
+        """Return the size of the shown frame in physical pixels."""
+        assert self._image is not None
+        return (max(1, round(self._image.width() * self._scale)),
+                max(1, round(self._image.height() * self._scale)))
+
+    def _fit_scale(self) -> float:
+        """Return the scale that fits the frame into the view (whole factors when magnified)."""
+        assert self._image is not None
+        view_w, view_h = self._view_size()
+        scale = min(view_w / self._image.width(), view_h / self._image.height())
+        return max((z for z in _ZOOM_STEPS if 1 <= z <= scale), default=scale)
+
+    def _clamp(self) -> None:
+        """Keep a frame larger than the view inside it and center a smaller one, on whole physical pixels."""
+        shown_w, shown_h = self._shown_size()
+        view_w, view_h = self._view_size()
+
+        def axis(offset: float, shown: int, view: float) -> int:
+            return round((view - shown) / 2 if shown <= view else min(0.0, max(view - shown, offset)))
+
+        self._offset = QPointF(axis(self._offset.x(), shown_w, view_w), axis(self._offset.y(), shown_h, view_h))
+        if self._drag is None:
+            if self._pannable():
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
+
+    def _pannable(self) -> bool:
+        """Return whether the shown frame is larger than the view."""
+        if self._image is None:
+            return False
+        shown_w, shown_h = self._shown_size()
+        view_w, view_h = self._view_size()
+        return shown_w > view_w or shown_h > view_h
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        if self._image is None or self._image.isNull():
+        if self._image is None:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._text)
+            painter.end()
+            return
+        # Paint in physical pixels with the canvas origin on a whole pixel, so nothing is resampled on scaled displays
+        dpr = self.devicePixelRatioF()
+        painter.scale(1 / dpr, 1 / dpr)
+        origin = painter.deviceTransform().map(QPointF(0, 0))
+        painter.translate(round(origin.x()) - origin.x(), round(origin.y()) - origin.y())
+        x, y = int(self._offset.x()), int(self._offset.y())
+        if self._scale < 1:
+            if self._reduced is None:
+                shown_w, shown_h = self._shown_size()
+                self._reduced = self._image.scaled(shown_w, shown_h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                   Qt.TransformationMode.SmoothTransformation)
+            painter.drawImage(QPointF(x, y), self._reduced)
         else:
-            w, h = self._image.width(), self._image.height()
-            scale = min(self.width() / w, self.height() / h)
-            target = QRectF((self.width() - w * scale) / 2, (self.height() - h * scale) / 2, w * scale, h * scale)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(target, self._image)
+            # Only the visible part, each image pixel replicated to a block of n x n physical pixels
+            n = int(self._scale)
+            view_w, view_h = self._view_size()
+            x0, y0 = max(0, -x // n), max(0, -y // n)
+            x1 = min(self._image.width(), math.ceil((view_w - x) / n))
+            y1 = min(self._image.height(), math.ceil((view_h - y) / n))
+            if x1 > x0 and y1 > y0:
+                part = self._image.copy(x0, y0, x1 - x0, y1 - y0)
+                if n > 1:
+                    part = part.scaled(part.width() * n, part.height() * n, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                       Qt.TransformationMode.FastTransformation)
+                painter.drawImage(QPointF(x + x0 * n, y + y0 * n), part)
         painter.end()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._image is not None:
+            self._apply_zoom(None)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta:
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.zoom_step(1 if delta > 0 else -1, event.position())
+            else:
+                self.navigate.emit(1 if delta < 0 else -1)
+        event.accept()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._pannable():
+            dpr = self.devicePixelRatioF()
+            self._drag = (event.position() * dpr, QPointF(self._offset))
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._drag is not None:
+            start, offset = self._drag
+            self._offset = offset + event.position() * self.devicePixelRatioF() - start
+            self._clamp()
+            self.update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._drag is not None:
+            self._drag = None
+            self._clamp()  # restores the open hand
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._image is not None:
+            self._drag = None
+            self.set_zoom(1 if self._zoom == FIT else FIT, event.position())
+        event.accept()
 
 
 class FullFrameDialog(QDialog):
     """Modal dialog with the full frames of the shown crops, one at a time, the crop's box highlighted.
 
-    Left / Right (or Previous / Next) step through the crops, Home / End jump to the first / last,
-    Esc, O or 'Close' close. A frame that is missing offers 'Select directory...'.
+    Left / Right (or Previous / Next, the mouse wheel) step through the crops, Home / End jump to the first / last,
+    Esc, O or 'Close' close. A frame that is missing offers 'Select directory...'. Ctrl+wheel, + / - or the
+    buttons zoom, Ctrl+9 / 'Fit' fits the frame, Ctrl+0 / '1:1' shows one image pixel per screen pixel; the zoom
+    is kept when stepping (see _FrameCanvas). Space or 'Play' plays the frames once at the selected interval,
+    as the crop playback of the main window.
+
+    Signals:
+        play_interval_changed(int): The validator chose another playback interval (ms).
     """
+    play_interval_changed = Signal(int)
 
     def __init__(
         self,
@@ -335,6 +550,7 @@ class FullFrameDialog(QDialog):
         index: int,
         caption: Callable[[dict[str, Any]], str],
         parent: QWidget | None = None,
+        play_interval_ms: int = VALIDATION_PLAYBACK_INTERVAL_DEFAULT_MS,
     ) -> None:
         """Initialize the dialog.
 
@@ -344,15 +560,21 @@ class FullFrameDialog(QDialog):
             index: Crop to start at.
             caption: Returns the caption details of a crop row (time, prediction, ...).
             parent: Parent widget.
+            play_interval_ms: Playback interval (one of VALIDATION_PLAYBACK_INTERVALS_MS).
         """
         super().__init__(parent)
         self.setWindowTitle("Full frame")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self._locator = locator
         self._rows = rows
         self._caption = caption
         self.index = max(0, min(index, len(rows) - 1))
+        self._play_timer = QTimer(self)
+        self._play_timer.timeout.connect(self._play_step)
         layout = QVBoxLayout(self)
         self._canvas = _FrameCanvas()
+        self._canvas.navigate.connect(self._step)
+        self._canvas.zoom_changed.connect(self._show_zoom)
         layout.addWidget(self._canvas, 1)
         self._caption_label = QLabel("")
         self._caption_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -365,21 +587,58 @@ class FullFrameDialog(QDialog):
         self._dir_btn = QPushButton("Select directory...")
         self._dir_btn.setToolTip("Search the full frames in another directory (subdirectories as well)")
         close_btn = QPushButton("Close")
-        for btn in (self._prev_btn, self._next_btn, self._dir_btn, close_btn):
+        self._zoom_out_btn = CompactButton("−")
+        self._zoom_out_btn.setToolTip("Zoom out (- or Ctrl+wheel)")
+        self._zoom_label = QLabel("")
+        self._zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._zoom_label.setMinimumWidth(self.fontMetrics().horizontalAdvance("Fit · 100 %  "))
+        self._zoom_in_btn = CompactButton("+")
+        self._zoom_in_btn.setToolTip("Zoom in (+ or Ctrl+wheel, toward the mouse pointer); drag to move the frame")
+        self._fit_btn = CompactButton("Fit")
+        self._fit_btn.setCheckable(True)
+        self._fit_btn.setToolTip("Whole frame in the view (Ctrl+9, or double-click)")
+        self._original_btn = CompactButton("1:1")
+        self._original_btn.setCheckable(True)
+        self._original_btn.setToolTip("One image pixel per screen pixel (Ctrl+0, or double-click)")
+        self._zoom_buttons = (self._zoom_out_btn, self._zoom_in_btn, self._fit_btn, self._original_btn)
+        self._play_btn = CompactButton("▶ Play", "❚❚ Pause")
+        self._play_btn.setCheckable(True)
+        self._play_btn.setEnabled(len(rows) > 1)
+        self._play_btn.setToolTip("Play the frames once at the selected interval (Space)")
+        self._play_btn.toggled.connect(self._on_play_toggled)
+        self._play_interval = QComboBox()
+        for ms in VALIDATION_PLAYBACK_INTERVALS_MS:
+            self._play_interval.addItem(f"{ms / 1000:g} s", ms)
+        self._play_interval.setCurrentIndex(max(self._play_interval.findData(play_interval_ms), 0))
+        self._play_interval.setToolTip("Time between frames during playback")
+        self._play_interval.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # arrow keys step through the frames
+        self._play_interval.currentIndexChanged.connect(self._on_play_interval_changed)
+        for btn in (self._prev_btn, self._next_btn, self._play_btn, *self._zoom_buttons, self._dir_btn, close_btn):
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # arrow keys step through the frames
             btn.setAutoDefault(False)
         self._prev_btn.clicked.connect(lambda: self._step(-1))
         self._next_btn.clicked.connect(lambda: self._step(1))
+        self._zoom_out_btn.clicked.connect(lambda: self._canvas.zoom_step(-1))
+        self._zoom_in_btn.clicked.connect(lambda: self._canvas.zoom_step(1))
+        self._fit_btn.clicked.connect(lambda: self._canvas.set_zoom(FIT))
+        self._original_btn.clicked.connect(lambda: self._canvas.set_zoom(1))
         self._dir_btn.clicked.connect(self._choose_directory)
         close_btn.clicked.connect(self.accept)
         buttons.addWidget(self._prev_btn)
         buttons.addWidget(self._next_btn)
+        buttons.addWidget(self._play_btn)
+        buttons.addWidget(self._play_interval)
+        buttons.addStretch(1)
+        for widget in (self._zoom_out_btn, self._zoom_label, self._zoom_in_btn, self._fit_btn, self._original_btn):
+            buttons.addWidget(widget)
         buttons.addStretch(1)
         buttons.addWidget(self._dir_btn)
         buttons.addWidget(close_btn)
         layout.addLayout(buttons)
         for keys, handler in (("Left", lambda: self._step(-1)), ("Right", lambda: self._step(1)),
                               ("Home", lambda: self._go(0)), ("End", lambda: self._go(len(self._rows) - 1)),
+                              ("Ctrl+0", lambda: self._canvas.set_zoom(1)),
+                              ("Ctrl+9", lambda: self._canvas.set_zoom(FIT)), ("Space", self._play_btn.toggle),
                               ("O", self.accept)):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.activated.connect(handler)
@@ -422,9 +681,63 @@ class FullFrameDialog(QDialog):
             self._caption_label.setText(f"{position}   ·   {details}")
             self._caption_label.setToolTip("")
         self._dir_btn.setVisible(image is None)
+        for btn in self._zoom_buttons:
+            btn.setEnabled(image is not None)
         self._prev_btn.setEnabled(self.index > 0)
         self._next_btn.setEnabled(self.index < len(self._rows) - 1)
         return "found" if image is not None else "cancelled" if cancelled else "missing"
+
+    def _show_zoom(self) -> None:
+        """Show the canvas zoom in the label and the Fit / 1:1 buttons."""
+        zoom = self._canvas.zoom
+        self._zoom_label.setText(self._canvas.zoom_text() if self._canvas.has_image else "")
+        self._fit_btn.setChecked(zoom == FIT)
+        self._original_btn.setChecked(zoom == 1)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        # Keys, not shortcuts: '+' on the number pad differs from '+' by the keypad modifier
+        key = event.key()
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self._canvas.zoom_step(1)
+        elif key in (Qt.Key.Key_Minus, Qt.Key.Key_Underscore):
+            self._canvas.zoom_step(-1)
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+
+    def _on_play_toggled(self, checked: bool) -> None:
+        """Start the playback (from the first frame if on the last), or stop it."""
+        if checked:
+            if len(self._rows) < 2:
+                self._play_btn.setChecked(False)
+                return
+            if self.index >= len(self._rows) - 1:
+                self._go(0)
+            self._play_timer.start(int(self._play_interval.currentData()))
+            self._play_btn.setText("❚❚ Pause")
+        else:
+            self._play_timer.stop()
+            self._play_btn.setText("▶ Play")
+
+    def _play_step(self) -> None:
+        """Show the next frame; after the last, rewind to the first and stop (one pass)."""
+        if self.index + 1 >= len(self._rows):
+            self._go(0)
+            self._play_btn.setChecked(False)
+        else:
+            self._step(1)
+
+    def _on_play_interval_changed(self, _index: int) -> None:
+        """Apply a changed playback interval and report it."""
+        ms = int(self._play_interval.currentData())
+        if self._play_timer.isActive():
+            self._play_timer.start(ms)
+        self.play_interval_changed.emit(ms)
+
+    def done(self, result: int) -> None:
+        self._play_btn.setChecked(False)  # stops the playback
+        super().done(result)
 
     def _go(self, index: int) -> None:
         """Show the frame of a crop."""
@@ -451,6 +764,8 @@ def open_full_frame(
     index: int,
     caption: Callable[[dict[str, Any]], str],
     parent: QWidget,
+    play_interval_ms: int = VALIDATION_PLAYBACK_INTERVAL_DEFAULT_MS,
+    on_play_interval: Callable[[int], None] | None = None,
 ) -> int | None:
     """Show the full frame of a crop in a modal dialog the size of the main window.
 
@@ -463,13 +778,17 @@ def open_full_frame(
         index: Crop to start at.
         caption: Returns the caption details of a crop row (time, prediction, ...).
         parent: Parent widget (its window sets the dialog size).
+        play_interval_ms: Playback interval (ms) the dialog starts with.
+        on_play_interval: Called with the new interval (ms) when the validator changes it in the dialog.
 
     Returns:
         Crop shown last, None if the dialog was not opened.
     """
     if not rows:
         return None
-    dialog = FullFrameDialog(locator, rows, index, caption, parent)
+    dialog = FullFrameDialog(locator, rows, index, caption, parent, play_interval_ms)
+    if on_play_interval is not None:
+        dialog.play_interval_changed.connect(on_play_interval)
     while (state := dialog.show_current()) != "found":
         chosen = ask_frame_directory(parent, locator.directories, locator.start_dir, cancelled=state == "cancelled")
         if chosen is None:
@@ -478,6 +797,7 @@ def open_full_frame(
         locator.custom_dir = chosen
     window = parent.window()
     if window.isMaximized():
+        dialog.setGeometry(window.normalGeometry())
         dialog.setWindowState(Qt.WindowState.WindowMaximized)
     else:
         dialog.setGeometry(window.geometry())

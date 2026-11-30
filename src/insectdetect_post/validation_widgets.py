@@ -11,6 +11,7 @@ Classes:
     CropGridModel: List model over the crops of one track or of several (lazy thumbnails).
     CropGridView: Icon-mode list view with zoom.
     SingleImageView: One crop at integer magnification with a caption.
+    CompactButton: Push button as narrow as its text when space is short (checked: highlighted).
     RowStatus: State of one track row (verdict, flags, links, tags, notes).
     TrackListModel: List model over the validation queue with filters, search and sorting.
     TrackRowDelegate: Track list row with a bar marking the shown track's individual.
@@ -68,6 +69,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QLabel,
     QListView,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QStyle,
@@ -842,6 +844,47 @@ class ElidedLabel(QLabel):
         text = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width() - 2))
         text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         self.setText(f"<span style='color:{self._color}'>{text}</span>" if self._color else text)
+
+
+class CompactButton(QPushButton):
+    """Push button whose minimum width follows its text instead of the style's minimum button width.
+
+    The preferred width stays the style's, so the button only gets narrower when space is short.
+    A checked button is filled with the theme highlight (_STYLE).
+    """
+
+    # Horizontal padding (px) around the text at the minimum width
+    _PAD = 16
+
+    # Checked: filled with the theme highlight, so the active button stands out (colors follow the theme)
+    _STYLE = (
+        "QPushButton { background-color: palette(button); border: 1px solid palette(mid); border-radius: 4px; "
+        "padding: 3px 8px; }"
+        "QPushButton:hover { border-color: palette(highlight); }"
+        "QPushButton:pressed { background-color: palette(dark); }"
+        "QPushButton:checked { background-color: palette(highlight); border-color: palette(highlight); "
+        "color: palette(highlighted-text); }"
+        "QPushButton:checked:disabled { background-color: palette(mid); border-color: palette(mid); }"
+    )
+
+    def __init__(self, text: str, *alt_texts: str) -> None:
+        """Initialize the button.
+
+        Args:
+            text: Button text.
+            alt_texts: Other texts the button shows later; the minimum width fits the longest
+                text, so toggling the text does not move the neighboring widgets.
+        """
+        super().__init__(text)
+        self._texts = (text, *alt_texts)
+        # The default policy (Minimum) never shrinks a push button below its preferred width
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setStyleSheet(self._STYLE)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        text_width = max(self.fontMetrics().horizontalAdvance(t) for t in (*self._texts, self.text()))
+        return QSize(min(hint.width(), text_width + self._PAD), hint.height())
 
 
 class RowStatus(NamedTuple):

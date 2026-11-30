@@ -47,7 +47,6 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QSettings,
-    QSize,
     QStringListModel,
     Qt,
     QThread,
@@ -282,6 +281,7 @@ from insectdetect_post.validation_widgets import (
     MULTIPLE_INDIVIDUALS_LABELS,
     SINGLE_ZOOM_STEPS,
     VERDICT_LABELS,
+    CompactButton,
     CropGridModel,
     CropGridView,
     ElidedLabel,
@@ -675,7 +675,9 @@ buttons)</td></tr>
 <tr><td><b>Space</b></td><td>Play / pause the crops of the track (switches to the single view)</td></tr>
 <tr><td><b>O</b></td>
 <td>Full frame of the selected crop, its bounding box drawn thicker (the run's overlay, else the source frame);
-<b>Left / Right</b> step through the crops, <b>Esc</b> or <b>O</b> close</td></tr>
+<b>Left / Right</b> or the wheel step through the crops, <b>Ctrl+wheel</b> or <b>+ / -</b> zoom (kept while
+stepping), drag to move, double-click or <b>Ctrl+0</b> / <b>Ctrl+9</b> for 1:1 / fit, <b>Space</b> plays the
+frames, <b>Esc</b> or <b>O</b> close</td></tr>
 </table>
 
 <h3>Window</h3>
@@ -2747,7 +2749,7 @@ class VerdictPanel(QWidget):
         self.apply_linked_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.apply_linked_btn.clicked.connect(self.apply_to_linked_requested.emit)
         link_rows.addWidget(self.apply_linked_btn, 1, 0)
-        self.show_all_btn = _CompactButton("Show all tracks")
+        self.show_all_btn = CompactButton("Show all tracks")
         self.show_all_btn.setCheckable(True)
         self.show_all_btn.setFont(small_font)
         self.show_all_btn.toggled.connect(self.show_all_toggled.emit)
@@ -3832,47 +3834,6 @@ class _ZoomSlider(QSlider):
         event.accept()
 
 
-class _CompactButton(QPushButton):
-    """Push button whose minimum width follows its text instead of the style's minimum button width.
-
-    The preferred width stays the style's, so the button only gets narrower when space is short.
-    A checked button is filled with the theme highlight (_STYLE).
-    """
-
-    # Horizontal padding (px) around the text at the minimum width
-    _PAD = 16
-
-    # Checked: filled with the theme highlight, so the active button stands out (colors follow the theme)
-    _STYLE = (
-        "QPushButton { background-color: palette(button); border: 1px solid palette(mid); border-radius: 4px; "
-        "padding: 3px 8px; }"
-        "QPushButton:hover { border-color: palette(highlight); }"
-        "QPushButton:pressed { background-color: palette(dark); }"
-        "QPushButton:checked { background-color: palette(highlight); border-color: palette(highlight); "
-        "color: palette(highlighted-text); }"
-        "QPushButton:checked:disabled { background-color: palette(mid); border-color: palette(mid); }"
-    )
-
-    def __init__(self, text: str, *alt_texts: str) -> None:
-        """Initialize the button.
-
-        Args:
-            text: Button text.
-            alt_texts: Other texts the button shows later; the minimum width fits the longest
-                text, so toggling the text does not move the neighboring widgets.
-        """
-        super().__init__(text)
-        self._texts = (text, *alt_texts)
-        # The default policy (Minimum) never shrinks a push button below its preferred width
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet(self._STYLE)
-
-    def minimumSizeHint(self) -> QSize:
-        hint = super().minimumSizeHint()
-        text_width = max(self.fontMetrics().horizontalAdvance(t) for t in (*self._texts, self.text()))
-        return QSize(min(hint.width(), text_width + self._PAD), hint.height())
-
-
 class ValidationPage(QWidget):
     """Second page, where tracks are validated: track list, crops, info and verdict panel; saves automatically.
 
@@ -4007,9 +3968,9 @@ class ValidationPage(QWidget):
         sort_row.addWidget(self.sort_reverse_btn)
         left_layout.addLayout(sort_row)
         source_row = QHBoxLayout()
-        self.pred_source_btn = _CompactButton("Prediction")
+        self.pred_source_btn = CompactButton("Prediction")
         self.pred_source_btn.setToolTip("Show, sort and search the tracks by the model prediction")
-        self.det_source_btn = _CompactButton("Determination")
+        self.det_source_btn = CompactButton("Determination")
         self.det_source_btn.setToolTip("Show, sort and search the validated tracks by their determination (tracks "
                                        "still to do keep their prediction). With the 'Validated' filter: only "
                                        "your determinations")
@@ -4047,10 +4008,10 @@ class ValidationPage(QWidget):
         center_layout.addWidget(self.info_panel, 0)
         zoom_row = QHBoxLayout()
         zoom_row.setContentsMargins(0, 0, 0, 0)
-        self.grid_mode_btn = _CompactButton("Grid")
+        self.grid_mode_btn = CompactButton("Grid")
         self.grid_mode_btn.setCheckable(True)
         self.grid_mode_btn.setToolTip("All crops of the track (Esc)")
-        self.single_mode_btn = _CompactButton("Single")
+        self.single_mode_btn = CompactButton("Single")
         self.single_mode_btn.setCheckable(True)
         self.single_mode_btn.setToolTip("One crop, magnified without smoothing (double-click a crop)")
         mode_group = QButtonGroup(self)
@@ -4059,7 +4020,7 @@ class ValidationPage(QWidget):
         mode_group.addButton(self.single_mode_btn)
         self.grid_mode_btn.clicked.connect(lambda: self._set_view_mode("grid"))
         self.single_mode_btn.clicked.connect(lambda: self._set_view_mode("single"))
-        self.full_frame_btn = _CompactButton("Full frame")
+        self.full_frame_btn = CompactButton("Full frame")
         self.full_frame_btn.setToolTip("Show the full frame of the selected crop with its bounding box (O)")
         self.full_frame_btn.setEnabled(False)
         self.full_frame_btn.clicked.connect(self.show_full_frame)
@@ -4078,23 +4039,23 @@ class ValidationPage(QWidget):
         self.zoom_label = QLabel("")
         self.zoom_label.setMinimumWidth(self.fontMetrics().horizontalAdvance("Crop · fit 10×  "))
         zoom_row.addWidget(self.zoom_label)
-        self.fit_btn = _CompactButton("Fit")
+        self.fit_btn = CompactButton("Fit")
         self.fit_btn.setCheckable(True)
         self.fit_btn.setToolTip("Single crop at the largest supported magnification that fits the view (Ctrl+9)")
         self.fit_btn.clicked.connect(lambda: self._open_single(self._single_index, zoom=FIT))
         zoom_row.addWidget(self.fit_btn)
-        self.original_btn = _CompactButton("1:1")
+        self.original_btn = CompactButton("1:1")
         self.original_btn.setCheckable(True)
         self.original_btn.setToolTip("Single crop with one image pixel per screen pixel (Ctrl+0)")
         self.original_btn.clicked.connect(lambda: self._open_single(self._single_index, zoom=1))
         zoom_row.addWidget(self.original_btn)
-        self.dropped_btn = _CompactButton("Dropped (0)")
+        self.dropped_btn = CompactButton("Dropped (0)")
         self.dropped_btn.setCheckable(True)
         self.dropped_btn.setToolTip("Also show the crops the run's crop filter dropped - "
                                     "they do not count for the track's aggregated values")
         self.dropped_btn.toggled.connect(self._on_dropped_toggled)
         zoom_row.addWidget(self.dropped_btn)
-        self.play_btn = _CompactButton("▶ Play", "❚❚ Pause")
+        self.play_btn = CompactButton("▶ Play", "❚❚ Pause")
         self.play_btn.setCheckable(True)
         self.play_btn.setToolTip("Play the crops of the track once at the selected interval (Space)")
         self.play_btn.toggled.connect(self._on_play_toggled)
@@ -5068,7 +5029,12 @@ class ValidationPage(QWidget):
         if locator is None or self.session is None or not self._image_rows:
             return
         self._stop_playback()
-        shown = open_full_frame(locator, self._image_rows, self._single_index, self._full_frame_caption, self)
+        # The dialog plays the frames at the crop playback's interval; a change there applies here too (and is saved)
+        shown = open_full_frame(
+            locator, self._image_rows, self._single_index, self._full_frame_caption, self,
+            play_interval_ms=int(self.play_interval.currentData() or VALIDATION_PLAYBACK_INTERVAL_DEFAULT_MS),
+            on_play_interval=lambda ms: self.play_interval.setCurrentIndex(max(self.play_interval.findData(ms), 0)),
+        )
         if locator.custom_dir is not None:
             self.session.set_ui("frame_dir", str(locator.custom_dir))
         if shown is None or shown == self._single_index:
@@ -6165,6 +6131,7 @@ class StatsDialog(QDialog):
         sampling = session.meta["sampling"]
         self.prob_edges = list(sampling.get("prob_edges") or VALIDATION_PROB_BIN_EDGES_DEFAULT)
         self.setWindowTitle(f"Validation statistics - {session.validator} ({session.validation_session_id})")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.resize(1000, 700)
         self._create_ui()
         self._refresh()
