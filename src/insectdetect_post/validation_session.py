@@ -1011,7 +1011,7 @@ class ValidationSession:
         self.set_pending(key, pending)
 
     def set_pending(self, key: TrackKey, verdict: Verdict) -> bool:
-        """Store links, flags, tags, notes, qualifier and sex of a track that is not validated yet.
+        """Store links, flags, tags, notes, sex and qualifier of a track that is not validated yet.
 
         The track stays to do, an entry without content is dropped. Ignored for validated tracks and tracks outside
         the queue.
@@ -1700,7 +1700,7 @@ def _same_judgement(a: Verdict, b: Verdict) -> bool:
 
 def _same_determination(a: Verdict, b: Verdict) -> bool:
     """Return whether two entries hold the same determination: verdict given or not, false positive, the taxon
-    names and morphospecies ('indet.' as empty), qualifier and sex (a change makes the validator its author)."""
+    names and morphospecies ('indet.' as empty), sex and qualifier (a change makes the validator its author)."""
     def names(verdict: Verdict) -> dict[str, str | None]:
         return {rank: name for rank, name in verdict.val.items() if name not in (None, "", INDET_LABEL)}
 

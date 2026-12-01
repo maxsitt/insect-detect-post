@@ -470,12 +470,14 @@ guidelines and all keyboard shortcuts.
    and flags (same individual, multiple individuals, low image quality) record additional information.
    A species you can tell apart but not name is recorded as a **morphospecies** of its genus
    (e.g. *Bombus* sp. red-tailed), from a list the session keeps.
-   Select several tracks to handle them at once with batch verdicts/determinations.
+   Select several tracks to handle them at once with batch actions.
 3. **Review the results** - view/export the statistics and export the validated CSV (see below).
 
-Your **verdict** follows from what you enter: *agree*, *partial* (confirmed, but not down to the rank the
-run was classified to), *corrected*, *not an arthropod* or *not determinable*. Every change is saved
-automatically, so you can close the window at any time and resume the session later.
+Your **validation** of a track is everything you record for it. Its **determination** is the taxon you
+enter per rank (with sex and qualifiers), your **verdict** follows from what you enter: *agree*, *partial*
+(confirmed, but not down to the rank the run was classified to), *corrected*, *not an arthropod* or
+*not determinable*. Every change is saved automatically, so you can close the window at any time and
+resume the session later.
 
 ### Results
 
@@ -500,7 +502,7 @@ Every session is identified by its validator and its start time (`<started>` = `
 ├── <validator>_<started>_validation.csv    # one row per sampled track: verdict and determination
 ├── <validator>_<started>_validation.json   # sampling settings, provenance and UI state
 ├── <validator>_<started>_validation.log    # application log while the session is open
-├── <validator>_<started>_history.jsonl     # every verdict change (audit trail)
+├── <validator>_<started>_history.jsonl     # every change (audit trail)
 └── stats_<validator>_<started>/            # exported statistics tables and summary.json
 ```
 
@@ -517,25 +519,24 @@ also once changed. For a re-check of your own consistency, start a session witho
   `Copy settings` and add only a taxa filter, at the rank of the strata. With the same strata and
   seed, every part samples exactly the tracks the whole design would have sampled for its taxa.
 - **Pre-filling a new session** - pick sessions of any validator in `Pre-fill new session from:` above
-  `Start new validation session` to start with the verdicts, links, flags, tags and notes of those sessions
-  (the latest wins, the count next to it says on how many tracks they disagree) on the tracks the new
-  session samples. The sample itself stays the same, and a blind session can only be pre-filled from blind
-  sessions. If the sample contains only some tracks of a linked individual, its other tracks are added after
-  the sample (the setup shows how many, filter `Added with individual`), so that every individual stays
-  whole: you validate them like the others, but the statistics leave them out. For example, one person
-  links and checks a whole run, then experts get subsamples of their taxa
-  with everything in place, or you take a larger subsample with the same strata and seed: it contains the
-  smaller one, whose verdicts arrive pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay
-  validated; once you change anything on one, it counts as edited. A track pre-filled without a verdict
-  (only links, flags, tags or notes) becomes your own with your first verdict and is no longer marked.
-  A determination keeps the validator who made it (the `validator` column, *determined by* on the
-  validation page) until someone changes it; notes, tags, flags and links do not change it. The sessions
-  table names the sources of a pre-filled session (`Pre-filled from`), and the morphospecies names of the
-  sources are added to the new session's list. Morphospecies names are plain text: validators of one run
-  should agree on them.
+  `Start new validation session` to start with the validations of those sessions (the latest wins, the
+  count next to it says on how many tracks their determinations conflict) on the tracks the new session
+  samples. The sample itself stays the same, and a blind session can only be pre-filled from blind
+  sessions. If the sample contains only some tracks of a linked individual, its other tracks are added
+  after the sample (the setup shows how many, filter `Added with individual`), so that every individual
+  stays whole: you validate them like the others, but the statistics leave them out. For example, one
+  person links and checks a whole run, then experts get subsamples of their taxa with everything in
+  place, or you take a larger subsample with the same strata and seed: it contains the smaller one, whose
+  validations arrive pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay validated;
+  once you change anything on one, it counts as edited. A track pre-filled without a verdict (only links,
+  flags, tags or notes) becomes your own with your first verdict and is no longer marked. A determination
+  keeps the validator who made it (the `validator` column, *determined by* on the validation page) until
+  someone changes it; notes, tags, flags and links do not change it. The sessions table names the sources
+  of a pre-filled session (`Pre-filled from`), and the morphospecies names of the sources are added to
+  the new session's list. Morphospecies names are plain text: validators of one run should agree on them.
 - **One validated CSV** - select the sessions with Ctrl- or Shift-click and press `Export validated CSV`.
   The dialog lists them by start time, latest first: a track validated in several sessions gets the
-  verdict of the highest one (*priority*, move a session up to let it win, e.g. an expert's session
+  validation of the highest one (*priority*, move a session up to let it win, e.g. an expert's session
   over an overview session), or the deepest taxon all its sessions agree on (*lowest common ancestor*,
   a track marked *not an arthropod* in one session and determined in another becomes not determinable).
   Links, flags, tags and notes always come from the highest session; a link to a track another session

@@ -403,7 +403,7 @@ _FILTER_TOOLTIPS = {
     "multiple": "Tracks flagged as showing more than one individual",
     "tagged": "Tracks with at least one tag; search a tag to find its tracks",
     "notes": "Tracks with notes; search a word to find a note",
-    "prefilled": "Tracks whose verdict, links, flags, tags or notes were pre-filled from an earlier session",
+    "prefilled": "Tracks whose validation was pre-filled from an earlier session",
     "added": ("Tracks added after the sample because a linked individual was cut by it; "
               "the statistics leave them out"),
 }
@@ -482,8 +482,8 @@ td { padding-bottom: 6px; }
 _GUIDELINES_HTML = f"""
 <h2>How to validate</h2>
 <p>A <b>track</b> is one individual followed over several images. You judge the whole track at once: look at its
-crops, then confirm or correct the model&rsquo;s prediction. The prediction is never overwritten - your verdict
-and determination are stored next to it. Everything is saved automatically: close the window at any time and
+crops, then confirm or correct the model&rsquo;s prediction. The prediction is never overwritten - your validation
+is stored next to it. Everything is saved automatically: close the window at any time and
 resume the session from the setup page.</p>
 
 <h3>The window</h3>
@@ -502,7 +502,8 @@ The weighted probability is the mean probability, lowered when only some of the 
 list the alternatives. Click a crop to show its own prediction at the bottom, double-click it for single view.
 <i>Compare with similar tracks</i> shows one crop of each related track, including the same linked individual,
 earlier tracks that could be linked, and tracks of your queue with the same prediction.</li>
-<li><b>Right: your verdict</b> - quick verdicts, the determination per rank, qualifiers, flags, tags and notes.</li>
+<li><b>Right: your validation</b> - quick verdicts, the determination per rank, sex, qualifiers, flags, tags and
+notes.</li>
 <li><b>Top:</b> progress, <i>Statistics</i>, <i>Export validated CSV</i>, this help and <i>Back to setup</i>.</li>
 </ul>
 
@@ -516,7 +517,8 @@ or not determinable.</li>
 </ol>
 
 <h3>Verdicts</h3>
-<p>Your <b>determination</b> is the taxon you enter per rank, your <b>verdict</b> follows from what you enter:
+<p>Your <b>validation</b> of a track is everything you record for it. Its <b>determination</b> is the taxon you
+enter per rank (with sex and qualifiers), your <b>verdict</b> follows from what you enter:
 <i>agree</i>, <i>partial</i> (confirmed, but not down to the lowest rank), <i>corrected</i>
 (a taxon differs from the prediction), <i>not an arthropod</i> or <i>not determinable</i> (<i>not assessable</i> if
 flagged as low image quality or different taxa). A track with a verdict is validated.</p>
@@ -545,8 +547,8 @@ if several validators work on a run, agree on the names.</td></tr>
 <tr><td><b>Not determinable (U)</b></td>
 <td>An arthropod, but no rank can be determined. Press again to take it back.</td></tr>
 <tr><td><b>Reset (Ctrl+R)</b></td>
-<td>Discard everything recorded for the track - verdict, determination, qualifiers, links, flags, tags and
-notes - and start again from the prediction. The track leaves its individual while the tracks before and
+<td>Discard the whole validation of the track - verdict, determination, sex, qualifiers, links, flags,
+tags and notes - and start again from the prediction. The track leaves its individual while the tracks before and
 after it stay linked.</td></tr>
 </table>
 
@@ -572,7 +574,7 @@ The button is filled while the track belongs to an individual, and <b>L</b> then
 the tracks before and after it stay linked. To link several tracks at once or tracks further apart, select them
 and press <b>L</b> (see <i>Batch</i> below). Linked tracks share an <i>individual_id</i> in the export, their
 determinations are not copied automatically: <i>Apply determination</i> below <i>Same individual</i> writes taxon,
-qualifier and sex of the shown track to the other tracks of its individual. <i>Show all tracks</i> next to it
+sex and qualifier of the shown track to the other tracks of its individual. <i>Show all tracks</i> next to it
 shows the crops of every track of the individual, each track in its own rows, to check the links. Tracks marked as
 <i>Not an arthropod</i> (false positive) cannot be linked. In chronological order, tracks that could be linked to
 the shown track are highlighted in blue; the tracks of its individual are marked with a blue bar on the left.</td></tr>
@@ -607,9 +609,12 @@ by your determination instead of the prediction.</li>
 (<i>Syrphidae</i> finds all predicted hoverflies), a tag or a note. IDs match as a whole (<i>S1</i> does not
 find S12), and all terms must match (<i>D1 S3</i>).</li>
 <li><b>Batch:</b> select several tracks in the list with Ctrl / Shift + click or all with Ctrl+A.
-The verdict, flag and tag buttons then apply to each of them - <i>Agree</i> confirms each track&rsquo;s own prediction.
-<i>Copy determination to selection</i> copies the shown track&rsquo;s determination to the others instead.
-Select tracks and press <b>L</b> to link them in time order as one individual. If tracks are more than
+The buttons and their shortcuts then apply to each of them: <i>Agree</i> and the rank buttons (each
+track&rsquo;s own prediction is confirmed), <i>Recent</i>, <i>Not an arthropod</i>, <i>Not determinable</i>, the
+flags, the tags and <i>Reset</i>. What you type or pick in the determination fields, sex, qualifiers and notes only
+changes the shown track: <i>Copy determination</i> below the qualifiers writes its taxon, sex and qualifier to the
+other selected tracks, which keep their own flags, tags, notes and links. Select tracks and press <b>L</b> to
+link them in time order as one individual. If tracks are more than
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlap by more than {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s,
 you are asked whether to link all of them or only those within this window. Once they are one individual,
 <b>L</b> removes the selected tracks from their individuals.</li>
@@ -625,7 +630,7 @@ their individual (filter <i>Added with individual</i>) are exported, but the sta
 not part of the sample. A determination
 pre-filled from another validator stays theirs until you change it (notes, tags, flags and links don&rsquo;t
 count). A track pre-filled without a verdict becomes yours with your first verdict. The comparison with other
-sessions only counts your own determinations and leaves out tracks your entry took over from the other session
+sessions only counts your own determinations and leaves out tracks whose validation you took over from the other session
 by pre-filling, also once changed.</p>
 """
 
@@ -646,7 +651,7 @@ keys stay inside the current track: they move between its crops.</p>
 <tr><td><b>Ctrl+L</b></td><td>Collapse / restore the track list</td></tr>
 </table>
 
-<h3>Verdict and flags</h3>
+<h3>Validation</h3>
 <table cellpadding="4" cellspacing="0" width="100%">
 <tr><td width="26%"><b>A</b></td><td>Agree with the model prediction</td></tr>
 <tr><td><b>1 - 4</b></td><td>Agree down to class / order / family / genus</td></tr>
@@ -899,14 +904,14 @@ class SetupPage(QWidget):
         self.export_sessions_btn = StyledButton("Export validated CSV", COLOR_BTN_RUN)
         self.export_sessions_btn.setToolTip(
             "Write the validated CSV of the selected session (as on the validation page), or one validated CSV of "
-            "several sessions (select them with Ctrl- or Shift-click): each track gets the verdict of one session, "
+            "several sessions (select them with Ctrl- or Shift-click): each track gets the validation of one session, "
             "which you choose by the order of the sessions")
         self.export_sessions_btn.clicked.connect(self._export_sessions)
         self.export_sessions_btn.setEnabled(False)
         sessions_buttons.addWidget(self.export_sessions_btn)
         self.delete_btn = StyledButton("Delete selected sessions", COLOR_BTN_CANCEL)
-        self.delete_btn.setToolTip("Remove the selected sessions with their verdicts, history and exported statistics "
-                                   "(validated exports in the metadata directory are kept)")
+        self.delete_btn.setToolTip("Remove the selected sessions with their validations, history and exported "
+                                   "statistics (validated exports in the metadata directory are kept)")
         self.delete_btn.clicked.connect(self._delete_selected)
         sessions_buttons.addWidget(self.delete_btn)
         sessions_buttons.addStretch()
@@ -1081,8 +1086,8 @@ class SetupPage(QWidget):
         self.prefill_widget = QWidget()
         prefill_row = QHBoxLayout(self.prefill_widget)
         prefill_row.setContentsMargins(6, 0, 6, 0)
-        prefill_tooltip = ("Start the new session with the verdicts, links, flags, tags and notes of the selected "
-                           "earlier sessions on the tracks it samples; a track validated in several of them gets "
+        prefill_tooltip = ("Start the new session with the validations of the selected earlier sessions on the "
+                           "tracks it samples; a track validated in several of them gets "
                            "the latest session's. A determination keeps its validator until you change it. "
                            "The other tracks of a linked individual the sample cuts are added after it (left out "
                            "of the statistics). A blind session can only be pre-filled from blind sessions.")
@@ -1502,7 +1507,7 @@ class SetupPage(QWidget):
             listed = "\n".join(f"  {info['validator']}  ·  started {_fmt_time(info['started'])}  ·  "
                                f"{info['n_validated']} / {_n_tracks(info)} validated" for info in infos)
             question = (f"Delete these {len(infos)} sessions?\n\n{listed}\n\n"
-                        f"Their {sum(len(paths) for paths in files.values())} files (verdicts, history, log and "
+                        f"Their {sum(len(paths) for paths in files.values())} files (validations, history, log and "
                         "exported statistics) are removed permanently. Validated exports in the metadata "
                         "directory are kept, also those of several sessions with their session copies.")
         reply = QMessageBox.question(
@@ -1580,8 +1585,8 @@ class SetupPage(QWidget):
             f"{counts['n_validated']} of {counts['n_tracks']} tracks are validated, "
             f"{several} of them in several sessions{f' ({_fmt_conflict_counts(counts)})' if several else ''}. "
             "Unvalidated tracks keep the model prediction (combined_source = model).\n\nThe folder also holds "
-            "verdict_conflicts.csv (every verdict of the tracks validated in several sessions), provenance.json "
-            "and copies of the session files.",
+            "verdict_conflicts.csv (each session's validation of the tracks validated in several sessions), "
+            "provenance.json and copies of the session files.",
         )
         self.sessions_hint.setText(f"Validated CSV of {len(paths)} sessions written.")
 
@@ -1966,8 +1971,8 @@ class SetupPage(QWidget):
         self.prefill_count_label.setText(
             f"Pre-fills {counts.n_validated} of the {len(self._preview_keys)} sampled tracks with a verdict"
             + (f" and {counts.n_pending} with links, flags, tags or notes only" if counts.n_pending else "") + "."
-            + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} different "
-               "verdicts in the selected sessions: the latest session's is used." if counts.n_conflicting else "")
+            + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} conflicting "
+               "determinations in the selected sessions: the latest session's is used." if counts.n_conflicting else "")
             + (f" + {n_added} linked {'track' if n_added == 1 else 'tracks'} ({len(individuals)} "
                f"{'individual' if len(individuals) == 1 else 'individuals'}) added, so that no individual is cut "
                "(not in the statistics)." if n_added else ""))
@@ -2115,7 +2120,7 @@ class MultiExportDialog(QDialog):
         """Build the session list, its order buttons, the rule, the checks and the buttons."""
         layout = QVBoxLayout(self)
         intro = QLabel("Sessions higher in this list take precedence for tracks validated in several of them. "
-                       "Move a session up to let its verdicts win.")
+                       "Move a session up to let its validations win.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         row = QHBoxLayout()
@@ -2142,12 +2147,12 @@ class MultiExportDialog(QDialog):
         rule_row = QHBoxLayout()
         rule_row.addWidget(QLabel("A track validated in several sessions gets:"))
         self.rule_combo = QComboBox()
-        self.rule_combo.addItem("the verdict of the highest session (priority)", CONFLICT_RULE_PRIORITY)
+        self.rule_combo.addItem("the validation of the highest session (priority)", CONFLICT_RULE_PRIORITY)
         self.rule_combo.addItem("the deepest taxon all its sessions agree on (lowest common ancestor)",
                                 CONFLICT_RULE_COMMON_ANCESTOR)
         self.rule_combo.setToolTip(
-            "Priority: the verdict of the highest session in the list.\n"
-            "Lowest common ancestor: from class downwards, the ranks on which every session's verdict agrees; "
+            "Priority: the validation of the highest session in the list.\n"
+            "Lowest common ancestor: from class downwards, the ranks on which every session's determination agrees; "
             "the ranks below are indet.\nA track marked as not an arthropod in one session and determined in "
             "another becomes not determinable (indet. at every rank).\nFlags, notes and links come from the "
             "highest session either way.")
@@ -2215,7 +2220,7 @@ class MultiExportDialog(QDialog):
             if several:
                 n = len(several)
                 lines.append(f"{n} {'track is' if n == 1 else 'tracks are'} validated in several sessions "
-                             f"({_fmt_conflict_counts(counts, n)}); verdict_conflicts.csv lists all their verdicts.")
+                             f"({_fmt_conflict_counts(counts, n)}); verdict_conflicts.csv lists all their validations.")
             else:
                 lines.append("No track is validated in more than one of these sessions.")
             if selection.moved_links:
@@ -2564,7 +2569,6 @@ class VerdictPanel(QWidget):
         self._morphospecies_names: Callable[[str], list[str]] = lambda _genus: []  # morphospecies of a genus
         self._prefill_note = ""  # where the shown track's entry was pre-filled from, see set_prefill_note()
         self._author: str | None = None  # who determined it if not the session's validator, see set_prefill_note()
-        self._batch_counts = (0, 0)
         self._batch_link: tuple[bool, str] | None = None  # link button for a selection, see set_batch_link()
         self._create_ui()
 
@@ -2717,8 +2721,20 @@ class VerdictPanel(QWidget):
             qualifiers.addWidget(btn)
         qualifiers.addStretch(1)
         layout.addLayout(qualifiers)
-        layout.addSpacing(_SECTION_GAP)
 
+        # Copy the determination to the selection, in its own row (enabled when several tracks are selected)
+        self.apply_selection_btn = StyledButton("", COLOR_BTN_VALIDATE, font_size=8)
+        self.apply_selection_btn.setToolTip("Copies taxon, sex and qualifier of the shown track to the other "
+                                            "selected tracks; the shown track is confirmed too if it is still to do")
+        self.apply_selection_btn.setMinimumWidth(60)  # may shrink below its text width
+        self.apply_selection_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.apply_selection_btn.clicked.connect(self.apply_to_selection_requested.emit)
+        copy_row = QHBoxLayout()
+        copy_row.setContentsMargins(0, 4, 0, 0)
+        copy_row.addWidget(self.apply_selection_btn)
+        layout.addLayout(copy_row)
+        self.set_batch_count(0)
+        layout.addSpacing(_SECTION_GAP)
 
         # Flags: each button labels the dropdown or text next to it
         # All track-linking rows sit in a tinted box
@@ -2840,24 +2856,6 @@ class VerdictPanel(QWidget):
         reset_row.addWidget(self.reset_btn)
         layout.addLayout(reset_row)
 
-        # Batch banner (enabled when several tracks are selected)
-        self.batch_frame = QFrame()
-        self.batch_frame.setFrameShape(QFrame.Shape.StyledPanel)
-        self.batch_frame.setStyleSheet(f"QFrame {{ border: 1px solid {COLOR_BTN_VALIDATE}; border-radius: 4px; }}")
-        batch_layout = QVBoxLayout(self.batch_frame)
-        batch_layout.setContentsMargins(6, 4, 6, 4)
-        self.batch_label = QLabel("")
-        self.batch_label.setWordWrap(True)
-        self.batch_label.setMinimumHeight(self.fontMetrics().lineSpacing() * 2 + 2)
-        batch_layout.addWidget(self.batch_label)
-        self.apply_selection_btn = StyledButton("Copy determination to selection", COLOR_BTN_VALIDATE)
-        self.apply_selection_btn.setToolTip("Writes taxon, qualifier and sex of the shown track to the other "
-                                            "selected tracks; the shown track is confirmed too if it is still to do")
-        self.apply_selection_btn.clicked.connect(self.apply_to_selection_requested.emit)
-        batch_layout.addWidget(self.apply_selection_btn)
-        layout.addWidget(self.batch_frame)
-        self.set_batch_count(0)
-
     def set_taxonomy(self, taxonomy: TaxonomyIndex) -> None:
         """Use a taxonomy index for the combos (the type-ahead models are rebuilt)."""
         self._taxonomy = taxonomy
@@ -2889,32 +2887,20 @@ class VerdictPanel(QWidget):
         self._loading = was_loading
 
     def set_batch_count(self, count: int, copy_targets: int = 0) -> None:
-        """Update the batch banner.
+        """Update the button that copies the determination to the selection.
 
         Args:
             count: Selected tracks.
-            copy_targets: Selected tracks other than the shown one (0 disables the copy button).
+            copy_targets: Selected tracks other than the shown one (0 disables the button).
         """
-        batch = count > 1
-        self._batch_counts = (count, copy_targets)  # for refresh_theme()
         self.apply_selection_btn.setEnabled(copy_targets > 0)
-        self.apply_selection_btn.setText(
-            f"Copy determination to {copy_targets} track{'s' if copy_targets > 1 else ''}" if copy_targets
-            else "Copy determination to selection"
-        )
-        self.batch_frame.setStyleSheet(
-            f"QFrame {{ border: 1px solid {COLOR_BTN_VALIDATE if batch else 'palette(mid)'}; border-radius: 4px; }}"
-        )
-        if batch:
-            self.batch_label.setText(
-                f"<b>{count} tracks selected.</b> Verdicts and flags apply to all of them. Use the button "
-                "below to also copy your determination:"
-            )
-            self.batch_label.setToolTip("" if self._blind else "Agree confirms each track's own prediction")
+        if copy_targets:
+            text = f"Copy determination to {copy_targets} selected track{'s' if copy_targets > 1 else ''}"
+        elif count > 1:
+            text = "Copy determination (shown track not selected)"
         else:
-            self.batch_label.setText(f"<span style='color:{active_theme().subtext0.name()}'>Single track - "
-                                     "Ctrl/Shift-click in the list to select several.</span>")
-            self.batch_label.setToolTip("")
+            text = "Copy determination (select several tracks)"
+        self.apply_selection_btn.setText(text)
 
     def load(self, model: Lineage, verdict: Verdict | None, model_rank: str, recent: list[Lineage]) -> None:
         """Show a track, prefilled from the stored verdict or the model."""
@@ -3093,7 +3079,7 @@ class VerdictPanel(QWidget):
         self.show_all_btn.setEnabled(n_tracks > 1)
         self.show_all_btn.setToolTip(
             f"Show the crops of all {n_tracks} tracks of this individual, each track in its own rows; "
-            "the verdict stays on the shown track" if n_tracks > 1
+            "your validation applies to the shown track only" if n_tracks > 1
             else "Disabled · this track has no linked tracks in your queue")
 
     def refresh_theme(self) -> None:
@@ -3102,10 +3088,9 @@ class VerdictPanel(QWidget):
         self._render_links()
         self._render_status()
         self._render_recent(self._recent)
-        self.set_batch_count(*self._batch_counts)
 
     def agree_down_to(self, rank: str) -> None:
-        """Agree with the model lineage down to 'rank' (deeper ranks indet.), keeping qualifiers and sex."""
+        """Agree with the model lineage down to 'rank' (deeper ranks indet.), keeping sex and qualifiers."""
         if not self.chip_buttons[rank].isEnabled():
             return
         new_val = dict.fromkeys(VALIDATION_RANKS)
@@ -3991,7 +3976,7 @@ class ValidationPage(QWidget):
         self.track_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.track_view.setUniformItemSizes(True)
         self.track_view.setToolTip("Click: show track · Ctrl/Shift-click or Ctrl+A: select several tracks "
-                                   "for batch verdicts")
+                                   "for batch actions")
         self.track_view.selectionModel().currentChanged.connect(self._on_list_current_changed)
         self.track_view.selectionModel().selectionChanged.connect(self._on_list_selection_changed)
         left_layout.addWidget(self.track_view, 1)
@@ -4154,7 +4139,7 @@ class ValidationPage(QWidget):
         self.verdict_panel.jump_requested.connect(self._on_link_jump)
         self.verdict_panel.show_all_toggled.connect(self._on_show_all_toggled)
         right_layout.addWidget(
-            create_groupbox("Your verdict", COLOR_GROUP_VALIDATION, self.verdict_panel)  # type: ignore[arg-type]
+            create_groupbox("Your validation", COLOR_GROUP_VALIDATION, self.verdict_panel)  # type: ignore[arg-type]
         )
         nav = QHBoxLayout()
         self.prev_btn = QPushButton("Previous  (PgUp)")
@@ -5558,7 +5543,7 @@ class ValidationPage(QWidget):
             return True
         question = (f"Also apply '{what}' to the other {n} selected tracks?" if others
                     else f"Apply '{what}' to all {n} selected tracks?")
-        reply = QMessageBox.question(self, "Batch verdict", question,
+        reply = QMessageBox.question(self, "Batch action", question,
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         return reply == QMessageBox.StandardButton.Yes
 

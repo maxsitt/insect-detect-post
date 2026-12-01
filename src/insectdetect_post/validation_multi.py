@@ -186,7 +186,8 @@ class PrefillCounts(NamedTuple):
     Attributes:
         n_validated: Tracks pre-filled with a verdict.
         n_pending: Tracks pre-filled with links, flags, tags or notes only.
-        n_conflicting: Tracks of 'n_validated' with different verdicts in the sources (the first source's is used).
+        n_conflicting: Tracks of 'n_validated' with conflicting determinations in the sources (the first source's
+            is used).
     """
     n_validated: int
     n_pending: int
@@ -440,8 +441,8 @@ def prefill_session(session: ValidationSession, sources: Sequence[ValidationSess
         for entry in source.meta["morphospecies"]:
             session.add_morphospecies(entry["genus"], entry["name"])
     counts = prefill_counts(selection, queue)
-    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict (%d with different verdicts in the "
-                "sources), %d with links, flags, tags or notes", len(sources), counts.n_validated,
+    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict (%d with conflicting determinations "
+                "in the sources), %d with links, flags, tags or notes", len(sources), counts.n_validated,
                 counts.n_conflicting, counts.n_pending)
     return counts
 
