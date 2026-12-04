@@ -7,12 +7,12 @@ AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 The full frame of a crop is the run's overlay ('images/overlays/<frame stem>_overlay.jpg') if the run saved
-overlays, else the source frame below a chosen directory or the run's source directory (config snapshot).
-Source frames get the overlay format drawn (box, label with confidence, track ID); the selected detection's
+overlays, else the source image below a chosen directory or the run's source directory (config snapshot).
+Source images get the overlay format drawn (box, label with confidence, track ID); the selected detection's
 box is drawn thicker on both.
 
 Classes:
-    FoundFrame: Full frame of a crop (overlay or source frame).
+    FoundFrame: Full frame of a crop (overlay or source image).
     FrameLocator: Finds the full frame of a crop and remembers the indexed directories.
     FullFrameDialog: Modal dialog with the full frames of the shown crops, one at a time.
 
@@ -78,11 +78,11 @@ _INDEX_PROGRESS_DELAY_MS = 500
 
 @dataclass
 class FoundFrame:
-    """Full frame of a crop (overlay or source frame).
+    """Full frame of a crop (overlay or source image).
 
     Attributes:
         path: Image file.
-        is_overlay: The run's overlay (boxes drawn already), else a source frame.
+        is_overlay: The run's overlay (boxes drawn already), else a source image.
     """
     path: Path
     is_overlay: bool
@@ -167,7 +167,7 @@ def _index_directory(directory: Path, parent: QWidget | None) -> dict[str, Path]
 class FrameLocator:
     """Finds the full frame of a crop and remembers the indexed directories.
 
-    Looks for the run's overlay first, else for a source frame below the chosen directory, then below the run's
+    Looks for the run's overlay first, else for a source image below the chosen directory, then below the run's
     source directory. Each directory is indexed once, in a background thread (see _index_directory()).
 
     Attributes:
@@ -181,7 +181,7 @@ class FrameLocator:
 
     @property
     def directories(self) -> list[Path]:
-        """Directories searched for source frames, in order (chosen directory first)."""
+        """Directories searched for source images, in order (chosen directory first)."""
         dirs = [d for d in (self.custom_dir, self.run.source_dir) if d is not None]
         return list(dict.fromkeys(dirs))
 
@@ -196,7 +196,7 @@ class FrameLocator:
         Args:
             img: Per-image row of the crop.
             parent: Parent of the indexing progress dialog.
-            overlay: Return the run's overlay if it exists (else source frames only).
+            overlay: Return the run's overlay if it exists (else source images only).
 
         Returns:
             The full frame, None if not found.
@@ -231,7 +231,7 @@ class FrameLocator:
 def render_frame(run: ValidationRun, found: FoundFrame, img: dict[str, Any]) -> QImage | None:
     """Read a full frame and draw its bounding boxes.
 
-    On source frames, all boxes of the frame are drawn in the overlay format (overlays show them already);
+    On source images, all boxes of the frame are drawn in the overlay format (overlays show them already);
     on both, the crop's box is drawn thicker.
 
     Args:
@@ -658,7 +658,7 @@ class FullFrameDialog(QDialog):
             found = self._locator.locate(img, self)
             image = render_frame(self._locator.run, found, img) if found is not None else None
             if image is None and found is not None and found.is_overlay:
-                logger.warning("Overlay '%s' could not be read, searching the source frame", found.path)
+                logger.warning("Overlay '%s' could not be read, searching the source image", found.path)
                 found = self._locator.locate(img, self, overlay=False)
                 image = render_frame(self._locator.run, found, img) if found is not None else None
         except FrameSearchCancelled:
@@ -667,7 +667,7 @@ class FullFrameDialog(QDialog):
         position = f"{self.index + 1} / {len(self._rows)}"
         if image is not None and found is not None:
             self._canvas.set_image(image)
-            source = "overlay" if found.is_overlay else "source frame"
+            source = "overlay" if found.is_overlay else "source image"
             self._caption_label.setText(f"{position}   ·   {found.path.name} ({source})   ·   {details}")
             self._caption_label.setToolTip(str(found.path))
         else:

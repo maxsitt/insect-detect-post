@@ -77,7 +77,8 @@ examples:
   uv run --no-sync process --config server.yaml --check
       check a config file in 'configs/' and show which steps would run on the dataset, without running them
   uv run --no-sync process --config /path/to/config.yaml --source /path/to/data --output /path/to/output
-      run the pipeline with settings from a specified config file and replace the source and output directories
+      run the pipeline with settings from a specified config file and override the source and output
+      directories (the config file is not changed)
 
 exit codes:
   0 finished (or check passed), 1 run failed, 2 invalid config or dataset,
@@ -288,11 +289,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "-s", "--source", metavar="DIR",
-        help="path to a source directory (replaces 'source_path' of the config)"
+        help="path to a source directory (overrides 'source_path', the config file is not changed)"
     )
     parser.add_argument(
         "-o", "--output", metavar="DIR",
-        help="path to an output directory (replaces 'output_path' of the config)"
+        help="path to an output directory (overrides 'output_path', the config file is not changed)"
     )
     parser.add_argument(
         "--check", action="store_true",
@@ -391,7 +392,8 @@ def _prepare_run(
 
     config, changes = adapt_run_config(config, context)
     if changes:
-        logger.warning("Settings adjusted to the dataset before the run:\n  %s", "\n  ".join(changes))
+        logger.warning("Settings changed for this run only (not supported by the dataset, or depending on "
+                       "another setting); the config file is not changed:\n  %s", "\n  ".join(changes))
     error = check_run_config(config, context)
     if error:
         raise _InvalidInput(error.replace("\n", " "))

@@ -146,6 +146,19 @@ FILTER_TAXA_OPTIONS = _filter_options("taxa")
 FILTER_COUNTRY_OPTIONS = _filter_options("countries")
 FILTER_CONTINENT_OPTIONS = _filter_options("continents")
 
+# Tooltips set in more than one place (the lock states append a hint to the checkbox tooltips)
+_CROP_TOOLTIP = ("Save individual detections as separate .jpg files - cropped from original frames, or "
+                 "copied as-is for detections that only have an existing crop file")
+_BATCH_SIZE_TOOLTIP = "Number of images processed in parallel (higher = faster but more memory)"
+_SORT_CROPS_TOOLTIP = "Move crops into subdirectories based on the individual prediction"
+_SORT_TRACKS_TOOLTIP = ("Move all crops of a track into one subdirectory based on the track's final prediction "
+                        "(tracks removed by the crop or track filters stay unsorted)")
+_FILTER_CROPS_TOOLTIP = ("Ignore crops below these thresholds when the track values are calculated "
+                         "(crop files are kept)")
+_FILTER_TRACKS_TOOLTIP = ("Filter tracks based on tracking duration, mean detection confidence and weighted "
+                          "probability of the final prediction")
+_ESTIMATE_SIZE_TOOLTIP = "Estimate physical size based on bounding box dimensions and frame size"
+
 
 def _get_constraints(path: str) -> tuple[int | float, int | float]:
     """Return (min, max) for a pre-loaded field constraint path; raises if unset."""
@@ -262,6 +275,10 @@ class ConfigWidget(QWidget):
         logger.info("GPU/CUDA %s", "available" if self._cuda_available else "not available")
 
         self.gpu_checkbox.setEnabled(self._cuda_available)
+        if not self._cuda_available:
+            self.gpu_checkbox.setToolTip(
+                "No CUDA-capable GPU found: requires an NVIDIA GPU and an installation with the "
+                "'cuda132' or 'cuda126' extra")
         self._load_config(self.config_active)
 
         status = "GPU available" if self._cuda_available else "GPU not available"
@@ -288,15 +305,15 @@ class ConfigWidget(QWidget):
         self.paths_form.set_flat(True)
 
         self.source_path_param = PathParameter("source_path")
-        self.source_path_param.set_label("Source Path:")
+        self.source_path_param.set_label("Source Directory:")
         self.source_path_param.set_method(PathParameter.Method.EXISTING_DIR)
-        self.source_path_param.setToolTip("Source folder containing images and metadata")
+        self.source_path_param.setToolTip("Source directory containing images and metadata")
         self.paths_form.add_parameter(self.source_path_param)
 
         self.output_path_param = PathParameter("output_path")
-        self.output_path_param.set_label("Output Path:")
+        self.output_path_param.set_label("Output Directory:")
         self.output_path_param.set_method(PathParameter.Method.EXISTING_DIR)
-        self.output_path_param.setToolTip("Output folder where all results will be saved")
+        self.output_path_param.setToolTip("Output directory where all results will be saved")
         self.paths_form.add_parameter(self.output_path_param)
 
         # Config selector + GPU checkbox layout
@@ -368,8 +385,7 @@ class ConfigWidget(QWidget):
         """Create parameter forms for image processing settings."""
         crop_form, self.crop_box = create_param_form(
             self.processing_form, "crop", "Crop Detections",
-            tooltip="Save individual detections as separate .jpg files - cropped from original "
-                    "frames, or copied as-is for detections that only have an existing crop file"
+            tooltip=_CROP_TOOLTIP
         )
 
         crop_method_select = ComboParameter("method")
@@ -402,7 +418,7 @@ class ConfigWidget(QWidget):
             "batch_size", "Batch Size",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.classification.bioclip.batch_size,
-            tooltip="Number of images processed in parallel (higher = faster but more memory)"
+            tooltip=_BATCH_SIZE_TOOLTIP
         )
         bioclip_form.add_parameter(bioclip_batch_param)
 
@@ -418,7 +434,7 @@ class ConfigWidget(QWidget):
 
         filter_arthropods_form, self.filter_arthropods_box = create_param_form(
             bioclip_form, "filter_arthropods", "Filter Arthropods",
-            tooltip="Restrict predictions to the selected arthropod groups (and optionally a region)"
+            tooltip="Restrict predictions to the selected arthropod taxa (and optionally a region)"
         )
         taxa_select = MultiComboParameter[str]("taxa")
         taxa_select.set_label("Arthropod taxa")
@@ -438,7 +454,7 @@ class ConfigWidget(QWidget):
         countries_select.set_default(tuple(_DEFAULTS.classification.bioclip.filter_arthropods.countries))
         countries_select.setToolTip(
             f"Force BioCLIP to only predict species with at least {MIN_OCCURRENCE_COUNT} "
-            "GBIF occurrence records in one of the selected countries"
+            "GBIF occurrence records in one of the selected countries (cannot be combined with continents)"
         )
         filter_arthropods_form.add_parameter(countries_select)
 
@@ -450,7 +466,7 @@ class ConfigWidget(QWidget):
         continents_select.set_default(tuple(_DEFAULTS.classification.bioclip.filter_arthropods.continents))
         continents_select.setToolTip(
             f"Force BioCLIP to only predict species with at least {MIN_OCCURRENCE_COUNT} "
-            "GBIF occurrence records in one of the selected continents"
+            "GBIF occurrence records in one of the selected continents (cannot be combined with countries)"
         )
         filter_arthropods_form.add_parameter(continents_select)
 
@@ -459,7 +475,8 @@ class ConfigWidget(QWidget):
         continents_select.value_changed.connect(lambda v: countries_select.setEnabled(not v))
 
         ultralytics_form, self.ultralytics_box = create_param_form(
-            self.classification_form, "ultralytics", "Ultralytics"
+            self.classification_form, "ultralytics", "Ultralytics",
+            tooltip="Use a classification model trained with the ultralytics framework"
         )
 
         model_select = ComboParameter("model")
@@ -477,8 +494,8 @@ class ConfigWidget(QWidget):
                 MODELS_PATH, MODELS_JSON
             )
         model_select.setToolTip(
-            "Model weights file in 'models' directory\n"
-            "(downloaded and cached automatically on first use)"
+            "A model listed in models/models.json (downloaded on first use) or a .pt/.onnx model file in "
+            "the 'models' directory"
         )
         ultralytics_form.add_parameter(model_select)
 
@@ -487,7 +504,7 @@ class ConfigWidget(QWidget):
             "batch_size", "Batch Size",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.classification.ultralytics.batch_size,
-            tooltip="Number of images processed in parallel (higher = faster but more memory)"
+            tooltip=_BATCH_SIZE_TOOLTIP
         )
         ultralytics_form.add_parameter(ultralytics_batch_param)
 
@@ -497,12 +514,12 @@ class ConfigWidget(QWidget):
 
         _sort_crops_form, self.sort_crops_box = create_param_form(
             self.classification_form, "sort_crops", "Sort Crops by Individual Prediction",
-            tooltip="Move crops into subdirectories based on the individual prediction"
+            tooltip=_SORT_CROPS_TOOLTIP
         )
 
         _sort_tracks_form, self.sort_tracks_box = create_param_form(
             self.classification_form, "sort_tracks", "Sort Tracks by Final Prediction",
-            tooltip="Move all crops of a track into one subdirectory based on the track's final prediction"
+            tooltip=_SORT_TRACKS_TOOLTIP
         )
 
         # Connect sort checkboxes (mutual exclusion between sort_crops and sort_tracks)
@@ -513,84 +530,83 @@ class ConfigWidget(QWidget):
         """Create parameter forms for metadata processing settings."""
         filter_crops_form, self.filter_crops_box = create_param_form(
             self.metadata_form, "filter_crops", "Filter Crops",
-            tooltip="Drop crops based on detection confidence and prediction probability, before the "
-                    "track values are calculated"
+            tooltip=_FILTER_CROPS_TOOLTIP
         )
 
         lo, hi = _get_constraints("metadata.filter_crops.min_det_conf")
         filter_crops_form.add_parameter(create_num_param(
-            "min_det_conf", "Minimum Confidence",
+            "min_det_conf", "Min. confidence",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_crops.min_det_conf,
             param_type="float",
-            tooltip="Minimum required detection confidence to keep a crop - '0' turns it off"
+            tooltip="Minimum detection confidence of a crop to count for the track values - '0' turns it off"
         ))
 
         lo, hi = _get_constraints("metadata.filter_crops.min_pred_prob")
         filter_crops_form.add_parameter(create_num_param(
-            "min_pred_prob", "Minimum Probability",
+            "min_pred_prob", "Min. probability",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_crops.min_pred_prob,
             param_type="float",
-            tooltip="Minimum required probability of the crop's top prediction to keep a crop - '0' turns it off"
+            tooltip="Minimum probability of the crop's top prediction to count for the track values - "
+                    "'0' turns it off"
         ))
 
         filter_tracks_form, self.filter_tracks_box = create_param_form(
             self.metadata_form, "filter_tracks", "Filter Tracks",
-            tooltip="Filter tracking IDs based on tracking duration, mean detection confidence and "
-                    "weighted probability of the final prediction"
+            tooltip=_FILTER_TRACKS_TOOLTIP
         )
 
         lo, hi = _get_constraints("metadata.filter_tracks.min_dur_s")
         filter_tracks_form.add_parameter(create_num_param(
-            "min_dur_s", "Minimum Duration (s)",
+            "min_dur_s", "Min. duration (s)",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_tracks.min_dur_s,
             param_type="float", decimals=1,
             slider_max=60,
-            tooltip="Minimum required tracking duration (seconds) to retain a tracking ID - '0' turns it off"
+            tooltip="Minimum required tracking duration (seconds) to retain a track - '0' turns it off"
         ))
 
         lo, hi = _get_constraints("metadata.filter_tracks.max_dur_s")
         filter_tracks_form.add_parameter(create_num_param(
-            "max_dur_s", "Maximum Duration (s)",
+            "max_dur_s", "Max. duration (s)",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_tracks.max_dur_s,
             param_type="float", decimals=1,
             slider_max=6000,
-            tooltip="Maximum allowed tracking duration (seconds) to retain a tracking ID - "
-                    "'0' keeps only tracks with a single crop"
+            tooltip="Maximum allowed tracking duration (seconds) to retain a track, must not be lower "
+                    "than Min. duration - '0' keeps only tracks with a single crop"
         ))
 
         lo, hi = _get_constraints("metadata.filter_tracks.min_det_conf_mean")
         filter_tracks_form.add_parameter(create_num_param(
-            "min_det_conf_mean", "Minimum Confidence",
+            "min_det_conf_mean", "Min. confidence",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_tracks.min_det_conf_mean,
             param_type="float",
-            tooltip="Minimum required mean detection confidence to retain a tracking ID - '0' turns it off"
+            tooltip="Minimum required mean detection confidence to retain a track - '0' turns it off"
         ))
 
         lo, hi = _get_constraints("metadata.filter_tracks.min_pred_prob_weighted")
         filter_tracks_form.add_parameter(create_num_param(
-            "min_pred_prob_weighted", "Minimum Probability",
+            "min_pred_prob_weighted", "Min. probability",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.filter_tracks.min_pred_prob_weighted,
             param_type="float",
-            tooltip="Minimum required weighted probability of the final prediction to retain a tracking ID "
+            tooltip="Minimum required weighted probability of the final prediction to retain a track "
                     "- '0' turns it off"
         ))
 
         size_form, self.estimate_size_box = create_param_form(
             self.metadata_form, "estimate_size", "Estimate Size",
-            tooltip="Estimate physical size based on bounding box dimensions and frame size")
+            tooltip=_ESTIMATE_SIZE_TOOLTIP)
 
         lo, hi = _get_constraints("metadata.estimate_size.frame_width_mm")
         size_form.add_parameter(create_num_param(
             "frame_width_mm", "Frame Width (mm)",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.estimate_size.frame_width_mm,
-            tooltip="Physical width of the frame (millimeters)"
+            tooltip="Width of the area covered by the camera frame (millimeters)"
         ))
 
         lo, hi = _get_constraints("metadata.estimate_size.frame_height_mm")
@@ -598,19 +614,14 @@ class ConfigWidget(QWidget):
             "frame_height_mm", "Frame Height (mm)",
             min_val=lo, max_val=hi,
             default=_DEFAULTS.metadata.estimate_size.frame_height_mm,
-            tooltip="Physical height of the frame (millimeters)"
+            tooltip="Height of the area covered by the camera frame (millimeters)"
         ))
 
         # Base tooltips kept for _sync_metadata_lock_state(), which appends a hint while locked
         self._metadata_boxes = [
-            (self.filter_crops_box,
-             ("Drop crops based on detection confidence and prediction probability, before the "
-              "track values are calculated")),
-            (self.filter_tracks_box,
-             ("Filter tracking IDs based on tracking duration, mean detection confidence and "
-              "weighted probability of the final prediction")),
-            (self.estimate_size_box,
-             "Estimate physical size based on bounding box dimensions and frame size"),
+            (self.filter_crops_box, _FILTER_CROPS_TOOLTIP),
+            (self.filter_tracks_box, _FILTER_TRACKS_TOOLTIP),
+            (self.estimate_size_box, _ESTIMATE_SIZE_TOOLTIP),
         ]
 
     @Slot(bool)
@@ -697,18 +708,12 @@ class ConfigWidget(QWidget):
             self.crop_box.frame.setEnabled(self._can_classify_images)
             self.crop_box.checkbox.setEnabled(False)
             self.crop_box.setToolTip(
-                "Save individual detections as separate .jpg files - cropped from original "
-                "frames, or copied as-is for detections that only have an existing crop file"
-                "\n\nRequired for classification - disable classification to unlock this setting"
-            )
+                f"{_CROP_TOOLTIP}\n\nRequired for classification - disable classification to unlock this setting")
             if not already_locked:
                 logger.debug("Crop checkbox locked (required by classification)")
         else:
             self.crop_box.checkbox.setEnabled(True)
-            self.crop_box.setToolTip(
-                "Save individual detections as separate .jpg files - cropped from original "
-                "frames, or copied as-is for detections that only have an existing crop file"
-            )
+            self.crop_box.setToolTip(_CROP_TOOLTIP)
             if already_locked:
                 logger.debug("Crop checkbox unlocked (no classification active)")
 
@@ -756,10 +761,12 @@ class ConfigWidget(QWidget):
         dataset_known = self.dataset_context is not None
         force_uncheck = not sort_checkable or dataset_known
 
-        for box, label in [(self.sort_crops_box, "Sort crops"), (self.sort_tracks_box, "Sort tracks")]:
+        for box, label, tooltip in [(self.sort_crops_box, "Sort crops", _SORT_CROPS_TOOLTIP),
+                                    (self.sort_tracks_box, "Sort tracks", _SORT_TRACKS_TOOLTIP)]:
             if not box:
                 continue
 
+            box.setToolTip(tooltip if sort_checkable else f"{tooltip}\n\nRequires an enabled classifier")
             box.checkbox.setEnabled(sort_available)
             if box.checkbox.isChecked():
                 box.frame.setEnabled(sort_available)
@@ -917,7 +924,8 @@ class ConfigWidget(QWidget):
                     self, "GPU/CUDA Not Available",
                     "Configuration is set to use GPU ('cuda'), but CUDA is not available.\n\n"
                     "Device has been automatically changed to 'cpu'.\n"
-                    "Please install PyTorch with CUDA support if you want to use GPU acceleration."
+                    "To use GPU acceleration on a computer with an NVIDIA GPU, install the CUDA version "
+                    "with 'uv sync --extra cuda132' (or 'cuda126' for older drivers, see the README)."
                 )
                 self._config_updates["device"] = "cpu"
                 config_device = "cpu"
@@ -1223,16 +1231,13 @@ class ConfigWidget(QWidget):
 
         if not self._can_process_images:
             if context.crop_frames:
-                logger.info("Crops-only dataset - image processing disabled, classification available")
+                logger.info("Crops-only dataset - image processing disabled")
             else:
                 logger.warning("No detection frames found - image processing disabled")
-        if not self._can_classify_images:
-            if not self._can_process_metadata:
-                logger.warning("No metadata found - classification disabled")
-            else:
-                logger.warning("No detection or crop frames - classification disabled")
         if not self._can_process_metadata:
-            logger.warning("No metadata found - metadata processing disabled")
+            logger.warning("No metadata found - nothing can be processed")
+        elif not self._can_classify_images:
+            logger.warning("No detection or crop frames - classification disabled")
 
         # Update progress label
         n_refused = len(context.refused_metadata_files)
@@ -1582,7 +1587,7 @@ class MainWindow(QMainWindow):
         """Run the processing pipeline with cached context."""
         context = self.config_widget.dataset_context
         if context is None:
-            QMessageBox.warning(self, "No Dataset", "Please select a dataset directory first.")
+            QMessageBox.warning(self, "No Dataset", "Please select a source directory first.")
             return
 
         logger.info("Initializing pipeline...")
@@ -1640,7 +1645,8 @@ class MainWindow(QMainWindow):
         # Adapt the config settings to the dataset and warn about any changes made
         config, changes = adapt_run_config(config, context)
         if changes:
-            logger.warning("Settings adjusted to the dataset before the run:\n  %s", "\n  ".join(changes))
+            logger.warning("Settings changed for this run only (not supported by the dataset, or depending on "
+                           "another setting); the config file is not changed:\n  %s", "\n  ".join(changes))
 
         # Check what would otherwise only fail once the run has started (no metadata, missing model)
         error_msg = check_run_config(config, context)

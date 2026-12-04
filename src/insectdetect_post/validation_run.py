@@ -626,7 +626,7 @@ def frame_stem(crop_path: str | Path | None) -> str | None:
     """Return the file name stem of the full frame a crop was cut from, None for other file names.
 
     The pipeline names crops '<frame stem>_ID<track ID>_crop.jpg', the frame stem being the frame's file name
-    or its formatted timestamp, so this matches the source frame and the overlay ('<frame stem>_overlay.jpg').
+    or its formatted timestamp, so this matches the source image and the overlay ('<frame stem>_overlay.jpg').
     """
     if not crop_path:
         return None

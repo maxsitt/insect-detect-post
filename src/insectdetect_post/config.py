@@ -97,7 +97,7 @@ class ProcessingConfig(BaseModel):
 class BioclipFilterArthropodsConfig(BaseModel):
     """Filter BioCLIP predictions by taxa and/or a region.
 
-    'taxa': One or more arthropod groups to restrict predictions to.
+    'taxa': One or more arthropod taxa to restrict predictions to.
             'all' covers the whole phylum Arthropoda and supersedes any other selection.
     'countries': Country codes recognized by the GBIF API. A species is kept if it has at least
                  MIN_OCCURRENCE_COUNT GBIF occurrence records in one of them; an empty list
@@ -134,7 +134,7 @@ class BioclipFilterArthropodsConfig(BaseModel):
         """Reject a region restricted by both countries and continents."""
         if self.countries and self.continents:
             raise ValueError(
-                "'countries' and 'continents' cannot both restrict the region -- leave one of them empty."
+                "'countries' and 'continents' cannot both restrict the region: leave one of them empty."
             )
         return self
 
@@ -207,14 +207,14 @@ class ClassificationConfig(BaseModel):
 
 
 class FilterCropsConfig(BaseModel):
-    """Filter crops based on detection confidence and prediction probability, before track aggregation."""
+    """Ignore crops below the thresholds when the track values are calculated (crop files are kept)."""
     enabled: bool = False
     min_det_conf: float = Field(default=0.2, ge=0.0, le=1.0)
     min_pred_prob: float = Field(default=0.1, ge=0.0, le=1.0)
 
 
 class FilterTrackingConfig(BaseModel):
-    """Filter tracking IDs based on tracking duration, mean detection confidence and weighted probability."""
+    """Filter tracks based on tracking duration, mean detection confidence and weighted probability."""
     enabled: bool = False
     min_dur_s: float = Field(default=2.0, ge=0.0, le=600.0, multiple_of=0.1)
     max_dur_s: float = Field(default=3600.0, ge=0.0, le=21600.0, multiple_of=0.1)
@@ -232,8 +232,8 @@ class FilterTrackingConfig(BaseModel):
         """Ensure min_dur_s is not greater than max_dur_s (equal bounds keep tracks of exactly that duration)."""
         if self.min_dur_s > self.max_dur_s:
             raise ValueError(
-                f"metadata.filter_tracks.min_dur_s ({self.min_dur_s}) "
-                f"must not be greater than max_dur_s ({self.max_dur_s})"
+                f"Min. duration (metadata.filter_tracks.min_dur_s = {self.min_dur_s}) "
+                f"must not be greater than Max. duration (max_dur_s = {self.max_dur_s})"
             )
         return self
 
@@ -256,7 +256,8 @@ class AppConfig(BaseModel):
     """Validated model containing all post-processing configuration settings.
 
     Loaded from a config YAML file. Missing keys are filled with
-    default values automatically. Unknown keys are silently ignored.
+    default values automatically. Unknown keys are ignored with a warning (an error when
+    loaded strictly, see load_config_yaml()).
     Out-of-range numeric values are clamped to their allowed bounds.
 
     - source_path: Full path to source directory containing images and metadata.

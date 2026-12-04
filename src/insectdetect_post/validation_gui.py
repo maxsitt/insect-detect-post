@@ -371,7 +371,7 @@ _LINK_BATCH_TEXTS = {
     "unlink": ("remove all selected tracks from their individual(s)",
                "Remove the selected tracks from their individuals; the tracks before and after them stay linked"),
     "none": ("nothing to link", ("Disabled · links need two selected tracks of the same device and recording "
-                                 "session (false positives don't count)")),
+                                 "session (tracks marked 'not an arthropod' don't count)")),
 }
 
 # Verdict panel: more children of a parent than this are offered by type-ahead only, not as a dropdown list
@@ -379,7 +379,8 @@ _MAX_LISTED_CHILDREN = 3000
 
 # Verdict panel: tooltip of the morphospecies field
 _MORPHOSPECIES_TOOLTIP = ("Type a new morphospecies or pick one that was already added for the genus, clear the field "
-                          "to remove it. Needs a determined genus and sets the species to 'indet.'.")
+                          "to remove it. Needs a determined genus, sets the species to 'indet.' and removes "
+                          "'inc.' and 'agg.'.")
 
 # Verdict panel: tooltip of a taxon field holding a name that is not in the taxa list
 _FREE_TEXT_TOOLTIP = "Not in the taxa list (typed as free text)"
@@ -387,14 +388,14 @@ _FREE_TEXT_TOOLTIP = "Not in the taxa list (typed as free text)"
 # Track list: labels and tooltips of the filters (TrackListModel.FILTERS)
 _FILTER_LABELS = {
     "all": "All", "todo": "To do", "done": "Validated",
-    "agree": "Agreed", "indeterminate": "Partial (indet.)", "corrected": "Corrected", "uncertain": "Uncertain (inc.)",
-    "false_positive": "False positive",
+    "agree": "Agree", "indeterminate": "Partial (indet.)", "corrected": "Corrected", "uncertain": "Uncertain (inc.)",
+    "false_positive": "Not an arthropod",
     "linked": "Same individual", "link_candidates": "Link candidates",
-    "multiple": "Multiple individuals", "low_quality": "Low quality",
+    "multiple": "Multiple individuals", "low_quality": "Low image quality",
     "tagged": "Tagged", "notes": "With notes", "prefilled": "Pre-filled", "added": "Added with individual",
 }
 _FILTER_TOOLTIPS = {
-    "indeterminate": "Partially confirmed, indeterminate or not assessable tracks",
+    "indeterminate": "Partial, not determinable or not assessable tracks",
     "uncertain": "Tracks whose determination is marked as uncertain (inc.), whatever their verdict",
     "linked": "Tracks linked to another track as the same individual",
     "link_candidates": (f"Tracks that could be linked to another track (up to "
@@ -490,9 +491,11 @@ resume the session from the setup page.</p>
 <ul>
 <li><b>Left: the track list.</b> Each row shows the status, device (D1 &hellip;), recording session (S &hellip;),
 track ID and the prediction with its weighted probability. Status: &#9675; to do, &#10003; agree, &#9680; partial,
-&#9998; corrected, &#10005; not an arthropod, ? not determinable. After it, &#8258; marks multiple individuals and
-&#9662; low image quality. After the ID, &#8625;&times;n marks the first track of an individual with n tracks
-and &#8627; a track continuing it.</li>
+&#9998; corrected, &#10005; not an arthropod, ? not determinable (not assessable if &#9662; or &#8258; for different
+taxa follows).
+After it, &#8258; marks multiple individuals and &#9662; low image quality. After the ID, &#8625;&times;n marks
+the first track of an individual with n tracks and &#8627;140 a track continuing the individual that starts with
+ID 140.</li>
 <li><b>Center: the track.</b> Track info and the <i>Model prediction</i> shown above the crops viewer. The name
 of the predicted taxon (and candidates) is the raw BioCLIP 2 output, the lineage below it and the determination
 dropdowns use the accepted GBIF species name (Catalogue of Life), so a synonym predicted by the model counts as
@@ -512,16 +515,16 @@ notes.</li>
 <li><b>Look at the crops</b> - double-click one for the large view, <b>Space</b> plays the track.</li>
 <li><b>Give a verdict:</b> agree (down to a rank), correct the taxon, or mark the track as not an arthropod
 or not determinable.</li>
-<li><b>Add qualifiers or flags</b> where they apply (details below).</li>
+<li><b>Add sex, qualifiers, flags, tags or a note</b> where they apply (details below).</li>
 <li><b>Move on</b> with <b>Enter</b> (next track without a verdict) or <b>PgDn</b>.</li>
 </ol>
 
 <h3>Verdicts</h3>
-<p>Your <b>validation</b> of a track is everything you record for it. Its <b>determination</b> is the taxon you
-enter per rank (with sex and qualifiers), your <b>verdict</b> follows from what you enter:
-<i>agree</i>, <i>partial</i> (confirmed, but not down to the lowest rank), <i>corrected</i>
-(a taxon differs from the prediction), <i>not an arthropod</i> or <i>not determinable</i> (<i>not assessable</i> if
-flagged as low image quality or different taxa). A track with a verdict is validated.</p>
+<p>Your <b>validation</b> of a track is everything you record for it; a track counts as validated once it has a
+verdict. Its <b>determination</b> is the taxon you enter per rank, with sex and qualifiers. Your <b>verdict</b>
+follows from what you enter: <i>agree</i>, <i>partial</i> (agree, determined to a higher rank only),
+<i>corrected</i> (a taxon differs from the prediction), <i>not an arthropod</i>, <i>not determinable</i> or
+<i>not assessable</i> (not determinable because of low image quality or different taxa).</p>
 <table cellpadding="4" cellspacing="0" width="100%">
 <tr><td width="26%"><b>Agree (A)</b></td>
 <td>The prediction is correct down to the rank this run was classified to. <i>Agree</i> and the rank buttons
@@ -533,26 +536,27 @@ determinable from the images) - e.g. &ldquo;certainly Syrphidae, genus unclear&r
 <td>Pick or type the taxon: higher ranks are filled in, lower ranks are reset. With the genus set, the species
 field accepts the epithet alone (&ldquo;balteatus&rdquo;). Taxa missing from the list can be typed in. The
 <b>?</b> next to a rank sets it and all lower ranks to <i>indet.</i>, click it again to restore the model&rsquo;s
-name. <i>Recent</i> applies a determination you used before with one click, <b>D</b> the leftmost one.</td></tr>
+name. <i>Recent</i> applies a taxon you used before with one click, <b>D</b> the leftmost one.</td></tr>
 <tr><td><b>Morphospecies</b></td>
 <td>A species you can tell apart in the images but cannot name, e.g. a color form of <i>Bombus</i> sp. With the
 genus determined, type a new morphospecies name (e.g. &ldquo;red-tailed&rdquo;) or pick an existing one of this
 genus: the species becomes <i>indet.</i> and the track reads &ldquo;<i>Bombus</i> sp. red-tailed&rdquo;.
 Clear the field to remove it from the track. <b>&#10000;</b> lists every morphospecies of this session with its
 tracks: rename one on all of them (an existing name of the genus merges both) or delete it from the list and its
-tracks (genus is kept, species stays <i>indet.</i>). Names are shared with sessions pre-filled from this one:
-if several validators work on a run, agree on the names.</td></tr>
+tracks (genus is kept, species stays <i>indet.</i>). A new session of the run starts with the
+morphospecies of its most recently changed session, and pre-filling adds those of the source sessions: if
+several validators work on a run, agree on the names.</td></tr>
 <tr><td><b>Not an arthropod (F)</b></td>
 <td>A false detection: background, plant part, shadow. Press again to take it back.</td></tr>
 <tr><td><b>Not determinable (U)</b></td>
 <td>An arthropod, but no rank can be determined. Press again to take it back.</td></tr>
 <tr><td><b>Reset (Ctrl+R)</b></td>
-<td>Discard the whole validation of the track - verdict, determination, sex, qualifiers, links, flags,
-tags and notes - and start again from the prediction. The track leaves its individual while the tracks before and
+<td>Discard the whole validation of the track - verdict, determination (with sex and qualifiers), links,
+flags, tags and notes - and start again from the prediction. The track leaves its individual while the tracks before and
 after it stay linked.</td></tr>
 </table>
 
-<h3>Qualifiers and flags</h3>
+<h3>Sex, qualifiers, flags, tags and notes</h3>
 <p>These describe the determination or the track. On their own they do not validate a track:
 it stays <i>To do</i> until you give a verdict.</p>
 <table cellpadding="4" cellspacing="0" width="100%">
@@ -572,27 +576,32 @@ species is then not compared with the model, the ranks above it are.</td></tr>
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s before it or overlaps it by up to {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s.
 The button is filled while the track belongs to an individual, and <b>L</b> then removes it from the individual:
 the tracks before and after it stay linked. To link several tracks at once or tracks further apart, select them
-and press <b>L</b> (see <i>Batch</i> below). Linked tracks share an <i>individual_id</i> in the export, their
-determinations are not copied automatically: <i>Apply determination</i> below <i>Same individual</i> writes taxon,
-sex and qualifier of the shown track to the other tracks of its individual. <i>Show all tracks</i> next to it
-shows the crops of every track of the individual, each track in its own rows, to check the links. Tracks marked as
-<i>Not an arthropod</i> (false positive) cannot be linked. In chronological order, tracks that could be linked to
-the shown track are highlighted in blue; the tracks of its individual are marked with a blue bar on the left.</td></tr>
+and press <b>L</b> (see <i>Batch</i> below). Tracks marked as <i>Not an arthropod</i> cannot be linked.</td></tr>
+<tr><td><b>Linked tracks</b></td>
+<td>Linked tracks share an <i>individual_id</i> in the export. Their determinations are not copied automatically:
+<i>Copy determination</i> below <i>Same individual</i> writes taxon, sex and qualifiers of the shown track to the
+other tracks of its individual. <i>Show all tracks</i> next to it shows the crops of every track of the
+individual, each track in its own rows, to check the links. <i>Recent</i> first shows the taxa of the individual&rsquo;s
+other tracks (&larr; ID n). In chronological order, tracks that could be linked
+to the shown track are highlighted in blue; the tracks of its individual are marked with a blue bar on the
+left.</td></tr>
 <tr><td><b>Multiple individuals (M)</b></td>
 <td>More than one arthropod. <i>In crops</i>: several individuals inside the single crops; <i>in track</i>:
 one individual per crop, but the crops of the track show different taxa (a tracking error). <i>Same taxon in
 crops</i>: determine as usual. <i>Different taxa in crops</i> or <i>in track</i>: determine the majority or set
-<i>indet.</i>. The model had no single target, so these tracks are left out of the accuracy statistics.</td></tr>
+<i>indet.</i>. The model had no single target, so tracks with different taxa are left out of the accuracy and precision
+statistics by default.</td></tr>
 <tr><td><b>Low image quality (Q)</b></td>
-<td>Blurry, too small, partially visible or occluded (choose the reason next to it). Determine what you can see,
-but such tracks are left out of the accuracy statistics.</td></tr>
+<td>Blurry, too small, partially visible or occluded (choose the main reason next to it). Determine what you can see,
+but such tracks are left out of the accuracy and precision statistics by default.</td></tr>
 <tr><td><b>Tags (Alt+1 - {_TAG_SHORTCUTS})</b></td>
 <td>Your own labels for what you mark often, e.g. &ldquo;on flower&rdquo;.
 <b>+</b> adds a tag (at most {VALIDATION_TAG_MAX_CHARS} characters) to the list, a click on a tag sets or removes
 it on the track, <b>Alt+1</b> to <b>Alt+{_TAG_SHORTCUTS}</b> toggle the first {_TAG_SHORTCUTS} tags. Right-click a
 tag to move it (this changes its number) or to delete it. The tags belong to the session: a new session of the run
-starts with the tags of its last session, so everyone validating it uses the same ones. Tracks marked as <i>Not an
-arthropod</i> keep their tags.</td></tr>
+starts with the tags of its most recently changed session, so everyone validating it uses the same ones.
+Pre-filling adds only the tags of pre-filled tracks. Tracks marked as <i>Not an arthropod</i> keep their
+tags.</td></tr>
 <tr><td><b>Notes</b></td>
 <td>One short line (at most {VALIDATION_NOTES_MAX_CHARS} characters) for what the fields do not cover,
 e.g. &ldquo;mating pair&rdquo; or &ldquo;pollen on the legs&rdquo;.</td></tr>
@@ -600,32 +609,35 @@ e.g. &ldquo;mating pair&rdquo; or &ldquo;pollen on the legs&rdquo;.</td></tr>
 
 <h3>Working through many tracks</h3>
 <ul>
-<li><b>Filter and sort</b> the list, e.g. only <i>To do</i> or <i>Low quality</i> tracks, sorted by predicted
+<li><b>Filter and sort</b> the list, e.g. only <i>To do</i> or <i>Low image quality</i> tracks, sorted by predicted
 taxon, probability or camera setting. The default chronological order keeps neighboring tracks of a device
 together, which helps to spot the same individual. <i>Link candidates</i> shows only tracks that could be
 linked to another track. <i>Determination</i> (above the list) shows, sorts and searches the validated tracks
 by your determination instead of the prediction.</li>
 <li><b>Search</b> for what a row shows: <i>ID 140</i>, <i>S3</i>, <i>D1</i> or part of a taxon name at any rank
 (<i>Syrphidae</i> finds all predicted hoverflies), a tag or a note. IDs match as a whole (<i>S1</i> does not
-find S12), and all terms must match (<i>D1 S3</i>).</li>
+find S12), a track ID also finds the tracks of the individual starting with it, and all terms must match
+(<i>D1 S3</i>).</li>
 <li><b>Batch:</b> select several tracks in the list with Ctrl / Shift + click or all with Ctrl+A.
 The buttons and their shortcuts then apply to each of them: <i>Agree</i> and the rank buttons (each
 track&rsquo;s own prediction is confirmed), <i>Recent</i>, <i>Not an arthropod</i>, <i>Not determinable</i>, the
 flags, the tags and <i>Reset</i>. What you type or pick in the determination fields, sex, qualifiers and notes only
-changes the shown track: <i>Copy determination</i> below the qualifiers writes its taxon, sex and qualifier to the
+changes the shown track: <i>Copy determination</i> below the qualifiers writes its taxon, sex and qualifiers to the
 other selected tracks, which keep their own flags, tags, notes and links. Select tracks and press <b>L</b> to
 link them in time order as one individual. If tracks are more than
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlap by more than {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s,
 you are asked whether to link all of them or only those within this window. Once they are one individual,
 <b>L</b> removes the selected tracks from their individuals.</li>
-<li><b>Auto-advance</b>: jump to the next track right after a one-click verdict.</li>
+<li><b>Auto-advance</b>: jump to the next track without a verdict right after a one-click verdict.</li>
 </ul>
 
 <h3>Results</h3>
-<p><i>Statistics</i> compares the model&rsquo;s predictions with your determinations - accuracy per rank, per
-predicted taxon and per probability range - and exports the tables as CSV files. <i>Export validated CSV</i>
-writes one CSV with every track of the run, your verdicts and determinations, and one combined taxon per track for
-further analysis: your determination for a validated track, otherwise the model prediction. Tracks added with
+<p><i>Statistics</i> compares the model&rsquo;s predictions with your determinations - accuracy per rank and per
+probability range, precision per predicted taxon - and exports the tables as CSV files. Its <i>Data checks</i>
+tab lists individuals whose linked tracks have different determinations: check them before you export.
+<i>Export validated CSV</i> writes one CSV with every track of the run, your validations, and one combined taxon
+per track for further analysis: your determination for a validated track, none for a track marked as not an
+arthropod, otherwise the model prediction. Tracks added with
 their individual (filter <i>Added with individual</i>) are exported, but the statistics leave them out: they are
 not part of the sample. A determination
 pre-filled from another validator stays theirs until you change it (notes, tags, flags and links don&rsquo;t
@@ -636,18 +648,18 @@ by pre-filling, also once changed.</p>
 
 _SHORTCUTS_HTML = f"""
 <h2>Keyboard shortcuts</h2>
-<p><b>PgDown</b> and <b>PgUp</b> move between tracks, <b>Enter</b> jumps to the next unvalidated one. The arrow
+<p><b>PgDn</b> and <b>PgUp</b> move between tracks, <b>Enter</b> jumps to the next unvalidated one. The arrow
 keys stay inside the current track: they move between its crops.</p>
 
 <h3>Tracks</h3>
 <table cellpadding="4" cellspacing="0" width="100%">
-<tr><td width="26%"><b>PgDown / PgUp</b></td>
+<tr><td width="26%"><b>PgDn / PgUp</b></td>
 <td>Next / previous track (also <b>Ctrl+Right / Ctrl+Left</b>, except while typing in a text field)</td></tr>
 <tr><td><b>Enter</b></td>
 <td>Next track without a verdict (in a taxon field it first confirms a changed name)</td></tr>
 <tr><td><b>Ctrl+A</b> in the track list</td>
 <td>Select all shown tracks (batch); Ctrl / Shift + click select single tracks or a range</td></tr>
-<tr><td><b>Ctrl+F</b></td><td>Search the track list by ID or taxon</td></tr>
+<tr><td><b>Ctrl+F</b></td><td>Search the track list by ID, taxon, tag or note</td></tr>
 <tr><td><b>Ctrl+L</b></td><td>Collapse / restore the track list</td></tr>
 </table>
 
@@ -655,7 +667,7 @@ keys stay inside the current track: they move between its crops.</p>
 <table cellpadding="4" cellspacing="0" width="100%">
 <tr><td width="26%"><b>A</b></td><td>Agree with the model prediction</td></tr>
 <tr><td><b>1 - 4</b></td><td>Agree down to class / order / family / genus</td></tr>
-<tr><td><b>D</b></td><td>Apply the leftmost <i>Recent</i> determination</td></tr>
+<tr><td><b>D</b></td><td>Apply the leftmost <i>Recent</i> taxon</td></tr>
 <tr><td><b>F</b> / <b>U</b></td><td>Toggle not an arthropod / not determinable</td></tr>
 <tr><td><b>I</b> / <b>G</b></td><td>Toggle uncertain (inc.) / aggregate (agg.)</td></tr>
 <tr><td><b>L</b></td><td>Link to the nearest earlier track (on a linked track: remove it from its individual)</td></tr>
@@ -679,7 +691,8 @@ buttons)</td></tr>
 <td>Single view at 1:1 (one image pixel per screen pixel) / as large as fits</td></tr>
 <tr><td><b>Space</b></td><td>Play / pause the crops of the track (switches to the single view)</td></tr>
 <tr><td><b>O</b></td>
-<td>Full frame of the selected crop, its bounding box drawn thicker (the run's overlay, else the source frame);
+<td>Full frame of the selected crop (the run's overlay if saved, otherwise the original source image), its
+bounding box drawn thicker;
 <b>Left / Right</b> or the wheel step through the crops, <b>Ctrl+wheel</b> or <b>+ / -</b> zoom (kept while
 stepping), drag to move, double-click or <b>Ctrl+0</b> / <b>Ctrl+9</b> for 1:1 / fit, <b>Space</b> plays the
 frames, <b>Esc</b> or <b>O</b> close</td></tr>
@@ -904,8 +917,8 @@ class SetupPage(QWidget):
         self.export_sessions_btn = StyledButton("Export validated CSV", COLOR_BTN_RUN)
         self.export_sessions_btn.setToolTip(
             "Write the validated CSV of the selected session (as on the validation page), or one validated CSV of "
-            "several sessions (select them with Ctrl- or Shift-click): each track gets the validation of one session, "
-            "which you choose by the order of the sessions")
+            "several sessions (select them with Ctrl- or Shift-click). For tracks validated in several sessions "
+            "you choose the rule (priority by session order, or lowest common ancestor)")
         self.export_sessions_btn.clicked.connect(self._export_sessions)
         self.export_sessions_btn.setEnabled(False)
         sessions_buttons.addWidget(self.export_sessions_btn)
@@ -932,23 +945,23 @@ class SetupPage(QWidget):
         self.filter_form.set_flat(True)
         lo, hi = _duration_constraints("min_dur_s")
         self.min_duration_param = cast(FloatParameter, create_num_param(
-            "min_duration_s", "Min. track duration (s)", lo, hi, _TRACK_FILTER_DEFAULTS.min_dur_s,
+            "min_duration_s", "Min. duration (s)", lo, hi, _TRACK_FILTER_DEFAULTS.min_dur_s,
             param_type="float", slider_max=60, decimals=1))
         self.filter_form.add_parameter(self.min_duration_param, checkable=True)
         self.min_duration_check = self.filter_form.widgets()["min_duration_s_enabled"]
         lo, hi = _duration_constraints("max_dur_s")
         self.max_duration_param = cast(FloatParameter, create_num_param(
-            "max_duration_s", "Max. track duration (s)", lo, hi, _TRACK_FILTER_DEFAULTS.max_dur_s,
+            "max_duration_s", "Max. duration (s)", lo, hi, _TRACK_FILTER_DEFAULTS.max_dur_s,
             param_type="float", slider_max=6000, decimals=1))
         self.filter_form.add_parameter(self.max_duration_param, checkable=True)
         self.max_duration_check = self.filter_form.widgets()["max_duration_s_enabled"]
         self.min_prob_param = cast(FloatParameter, create_num_param(
-            "min_prob_weighted", "Min. weighted probability", 0, 1, _TRACK_FILTER_DEFAULTS.min_pred_prob_weighted,
+            "min_prob_weighted", "Min. probability", 0, 1, _TRACK_FILTER_DEFAULTS.min_pred_prob_weighted,
             param_type="float", decimals=2))
         self.filter_form.add_parameter(self.min_prob_param, checkable=True)
         self.min_prob_check = self.filter_form.widgets()["min_prob_weighted_enabled"]
         self.max_prob_param = cast(FloatParameter, create_num_param(
-            "max_prob_weighted", "Max. weighted probability", 0, 1, 1.0, param_type="float", decimals=2))
+            "max_prob_weighted", "Max. probability", 0, 1, 1.0, param_type="float", decimals=2))
         self.filter_form.add_parameter(self.max_prob_param, checkable=True)
         self.max_prob_check = self.filter_form.widgets()["max_prob_weighted_enabled"]
         range_params = (self.min_duration_param, self.max_duration_param, self.min_prob_param, self.max_prob_param)
@@ -1399,7 +1412,7 @@ class SetupPage(QWidget):
             tooltip = _session_tooltip(info)
             if stale:
                 tooltip += (f"\n\nWarning: '{self.run.final_path.name}' has changed since this session was "
-                            "started - the run was processed again, so its tracks may no longer match.")
+                            "started, so its tracks may no longer match.")
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setToolTip(tooltip)
@@ -1538,7 +1551,7 @@ class SetupPage(QWidget):
             return
         csv_path = info["csv_path"]
         if source_csv_changed(info, self.run.final_provenance) and QMessageBox.warning(
-            self, "Run was processed again",
+            self, "Run has changed",
             f"'{self.run.final_path.name}' has changed since this session was started "
             f"({_fmt_time(info['started'])}).\n\n"
             "The sampled tracks may no longer be the ones the session refers to, and its statistics can be "
@@ -1585,7 +1598,7 @@ class SetupPage(QWidget):
             f"{counts['n_validated']} of {counts['n_tracks']} tracks are validated, "
             f"{several} of them in several sessions{f' ({_fmt_conflict_counts(counts)})' if several else ''}. "
             "Unvalidated tracks keep the model prediction (combined_source = model).\n\nThe folder also holds "
-            "verdict_conflicts.csv (each session's validation of the tracks validated in several sessions), "
+            "validation_conflicts.csv (the validations of the tracks validated in several sessions), "
             "provenance.json and copies of the session files.",
         )
         self.sessions_hint.setText(f"Validated CSV of {len(paths)} sessions written.")
@@ -1594,7 +1607,7 @@ class SetupPage(QWidget):
         """Write the validated export of one session, as on the validation page (asks first if the run changed)."""
         assert self.run is not None
         if source_csv_changed(info, self.run.final_provenance) and QMessageBox.warning(
-            self, "Run was processed again",
+            self, "Run has changed",
             f"'{self.run.final_path.name}' has changed since this session was started "
             f"({_fmt_time(info['started'])}).\n\n"
             "The tracks of the session may no longer match the run's tracks. Export anyway?",
@@ -1752,9 +1765,10 @@ class SetupPage(QWidget):
             run_note = ""
         common = " (from the first to the last kept crop); tracks without a duration are excluded."
         for check, param, text in (
-            (self.min_duration_check, self.min_duration_param, "Only validate tracks at least this long"),
+            (self.min_duration_check, self.min_duration_param,
+             "Only validate tracks with at least this duration in seconds"),
             (self.max_duration_check, self.max_duration_param,
-             "Only validate tracks at most this long ('0': tracks with a single crop)"),
+             "Only validate tracks with at most this duration in seconds ('0': tracks with a single crop)"),
         ):
             param.setToolTip(text + common + run_note)
             check.setToolTip(param.toolTip())
@@ -1971,8 +1985,9 @@ class SetupPage(QWidget):
         self.prefill_count_label.setText(
             f"Pre-fills {counts.n_validated} of the {len(self._preview_keys)} sampled tracks with a verdict"
             + (f" and {counts.n_pending} with links, flags, tags or notes only" if counts.n_pending else "") + "."
-            + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} conflicting "
-               "determinations in the selected sessions: the latest session's is used." if counts.n_conflicting else "")
+            + (f" {counts.n_conflicting} of them {'has' if counts.n_conflicting == 1 else 'have'} different "
+               "determinations in the selected sessions: the latest session's is used." if counts.n_conflicting
+               else "")
             + (f" + {n_added} linked {'track' if n_added == 1 else 'tracks'} ({len(individuals)} "
                f"{'individual' if len(individuals) == 1 else 'individuals'}) added, so that no individual is cut "
                "(not in the statistics)." if n_added else ""))
@@ -2120,7 +2135,8 @@ class MultiExportDialog(QDialog):
         """Build the session list, its order buttons, the rule, the checks and the buttons."""
         layout = QVBoxLayout(self)
         intro = QLabel("Sessions higher in this list take precedence for tracks validated in several of them. "
-                       "Move a session up to let its validations win.")
+                       "Move a session up to let its validations win. With lowest common ancestor, the order "
+                       "only decides links, flags, tags and notes.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         row = QHBoxLayout()
@@ -2154,8 +2170,8 @@ class MultiExportDialog(QDialog):
             "Priority: the validation of the highest session in the list.\n"
             "Lowest common ancestor: from class downwards, the ranks on which every session's determination agrees; "
             "the ranks below are indet.\nA track marked as not an arthropod in one session and determined in "
-            "another becomes not determinable (indet. at every rank).\nFlags, notes and links come from the "
-            "highest session either way.")
+            "another becomes not determinable (indet. at every rank).\nWhichever rule you choose, links, flags, "
+            "tags and notes come from the highest session that validated the track.")
         self.rule_combo.currentIndexChanged.connect(self._refresh)
         rule_row.addWidget(self.rule_combo, 1)
         layout.addLayout(rule_row)
@@ -2220,7 +2236,7 @@ class MultiExportDialog(QDialog):
             if several:
                 n = len(several)
                 lines.append(f"{n} {'track is' if n == 1 else 'tracks are'} validated in several sessions "
-                             f"({_fmt_conflict_counts(counts, n)}); verdict_conflicts.csv lists all their validations.")
+                             f"({_fmt_conflict_counts(counts, n)}); validation_conflicts.csv lists their validations.")
             else:
                 lines.append("No track is validated in more than one of these sessions.")
             if selection.moved_links:
@@ -2518,7 +2534,7 @@ class VerdictPanel(QWidget):
         custom_taxon_added(str, object): '(rank, lineage)' typed as free text.
         batch_action(str, object): A one-click action for the selected tracks.
         apply_to_selection_requested(): 'Copy determination to selection' was pressed.
-        apply_to_linked_requested(): 'Apply determination' (to the linked tracks) was pressed.
+        apply_to_linked_requested(): 'Copy determination' (to the linked tracks) was pressed.
         link_requested(): 'Same individual' was pressed for the shown track alone.
         notes_changed(str): The notes text after a keystroke.
         tag_added(str): A new tag entered with the '+' chip.
@@ -2724,7 +2740,7 @@ class VerdictPanel(QWidget):
 
         # Copy the determination to the selection, in its own row (enabled when several tracks are selected)
         self.apply_selection_btn = StyledButton("", COLOR_BTN_VALIDATE, font_size=8)
-        self.apply_selection_btn.setToolTip("Copies taxon, sex and qualifier of the shown track to the other "
+        self.apply_selection_btn.setToolTip("Copies taxon, sex and qualifiers of the shown track to the other "
                                             "selected tracks; the shown track is confirmed too if it is still to do")
         self.apply_selection_btn.setMinimumWidth(60)  # may shrink below its text width
         self.apply_selection_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -2759,7 +2775,7 @@ class VerdictPanel(QWidget):
         link_rows.addWidget(self.link_btn, 0, 0)
         link_rows.addWidget(self.link_text, 0, 1)
         # The individual's actions in the button column, the member list below them over the full width
-        self.apply_linked_btn = QPushButton("Apply determination")
+        self.apply_linked_btn = QPushButton("Copy determination")
         self.apply_linked_btn.setStyleSheet(_FLAG_BTN_STYLE)
         self.apply_linked_btn.setFont(small_font)
         self.apply_linked_btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -2781,7 +2797,9 @@ class VerdictPanel(QWidget):
         self.individual_row.viewport().setStyleSheet("background: transparent;")
         link_rows.addWidget(self.individual_row, 2, 0, 1, 2)
         self.multiple_btn = toggle_button("Multiple individuals  (M)",
-                                          "More than one individual in the crop or track; choose the type next to it",
+                                          "More than one individual in the crop or track (choose the type next "
+                                          "to it); with different taxa, left out of the accuracy and precision "
+                                          "statistics by default",
                                           COLOR_FLAG_MULTIPLE_INDIVIDUALS)
         self.multiple_btn.toggled.connect(self._on_multiple_toggled)
         self.multiple_type = QComboBox()
@@ -2793,7 +2811,7 @@ class VerdictPanel(QWidget):
         flags.addWidget(self.multiple_type, 0, 1)
         self.quality_btn = toggle_button(
             "Low image quality  (Q)", "Blurry, too small, partially visible or occluded (choose the reason next to "
-            "it); left out of the accuracy statistics by default",
+            "it); left out of the accuracy and precision statistics by default",
             COLOR_FLAG_LOW_QUALITY)
         self.quality_btn.toggled.connect(self._on_quality_toggled)
         self.quality_reason = QComboBox()
@@ -3368,7 +3386,7 @@ class VerdictPanel(QWidget):
         verdict_type, agree_rank, lowest = derive_verdict(self._model, self._verdict, self._model_rank)
         prefill = f" · <i>{self._prefill_note}</i>" if self._prefill_note else ""
         if not self._verdict.validated:
-            self.status_label.setText(f"<span style='color:{active_theme().subtext0.name()}'>Not validated</span>"
+            self.status_label.setText(f"<span style='color:{active_theme().subtext0.name()}'>To do</span>"
                                       + prefill)
             self.status_label.setToolTip(self._prefill_note)
             return
@@ -3498,7 +3516,8 @@ class VerdictPanel(QWidget):
             self.link_btn.setEnabled(link_ok and (bool(others) or nearest is not None))
             tooltip = _LINK_BTN_TOOLTIP
             if not link_ok:
-                text, tooltip = "false positives cannot be linked", "Disabled · a false positive cannot be linked"
+                text, tooltip = ("not an arthropod - cannot be linked",
+                                 "Disabled · a track marked 'not an arthropod' cannot be linked")
             elif others:
                 text = "remove from the individual"
             elif nearest is not None:
@@ -3568,7 +3587,7 @@ class VerdictPanel(QWidget):
         return super().eventFilter(watched, event)
 
     def _render_apply_linked(self, others: list[dict[str, Any]]) -> None:
-        """Enable 'Apply determination' for the other tracks of the individual in the queue ('others')."""
+        """Enable 'Copy determination' for the other tracks of the individual in the queue ('others')."""
         targets = sum(1 for m in others if m.get("in_queue"))
         determined = self._verdict.validated or bool(self._verdict.determinate_ranks())
         self.apply_linked_btn.setEnabled(bool(targets) and determined)
@@ -3579,7 +3598,7 @@ class VerdictPanel(QWidget):
         elif not determined:
             tip = "Disabled · no determination yet"
         else:
-            tip = (f"Writes taxon, sex and qualifiers of this track to its {targets} linked track"
+            tip = (f"Copies taxon, sex and qualifiers of the shown track to its {targets} linked track"
                    f"{'s' if targets > 1 else ''}, which keep their flags, tags and notes.")
         self.apply_linked_btn.setToolTip(tip)
 
@@ -3896,7 +3915,7 @@ class ValidationPage(QWidget):
         self.stats_btn.clicked.connect(self.show_stats)
         top.addWidget(self.stats_btn)
         self.export_btn = StyledButton("Export validated CSV", COLOR_BTN_RUN)
-        self.export_btn.setToolTip("Save the final CSV with your verdicts and determinations added "
+        self.export_btn.setToolTip("Save the final CSV with your validations added "
                                    "(<final CSV>_validated_<validator>_<started>.csv, next to the run's final CSV)")
         self.export_btn.clicked.connect(self.export_validated)
         top.addWidget(self.export_btn)
@@ -3930,9 +3949,9 @@ class ValidationPage(QWidget):
         self.filter_combo.currentIndexChanged.connect(self._apply_list_filter)
         filter_row.addWidget(self.filter_combo, 1)
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Search ID / taxon ...")
-        self.search_edit.setToolTip("Type what a row shows (ID 140, S3, D1) or part of a taxon name at any rank "
-                                    "(Ctrl+F)")
+        self.search_edit.setPlaceholderText("Search ...")
+        self.search_edit.setToolTip("Type what a row shows (ID 140, S3, D1), part of a taxon name at any rank, a tag "
+                                    "or a word of a note (Ctrl+F)")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._apply_list_filter)
         filter_row.addWidget(self.search_edit, 1)
@@ -3957,8 +3976,8 @@ class ValidationPage(QWidget):
         self.pred_source_btn.setToolTip("Show, sort and search the tracks by the model prediction")
         self.det_source_btn = CompactButton("Determination")
         self.det_source_btn.setToolTip("Show, sort and search the validated tracks by their determination (tracks "
-                                       "still to do keep their prediction). With the 'Validated' filter: only "
-                                       "your determinations")
+                                       "still to do keep their prediction). With the 'Validated' filter, no row "
+                                       "shows a prediction")
         source_group = QButtonGroup(self)
         source_group.setExclusive(True)
         for source, btn in (("pred", self.pred_source_btn), ("det", self.det_source_btn)):
@@ -4388,7 +4407,7 @@ class ValidationPage(QWidget):
                 parts.append(f"<span style='color:{COLOR_FLAG_MULTIPLE_INDIVIDUALS}'>"
                              f"{MULTIPLE_INDIVIDUALS_LABELS[kind].lower()} {n}</span>")
         if low:
-            parts.append(f"<span style='color:{COLOR_FLAG_LOW_QUALITY}'>low quality {low}</span>")
+            parts.append(f"<span style='color:{COLOR_FLAG_LOW_QUALITY}'>low image quality {low}</span>")
         self.summary_label.setText(" · ".join(parts))
 
     def _flush_time(self) -> None:
@@ -4877,7 +4896,7 @@ class ValidationPage(QWidget):
                     "human": self._human_lineage(member), "start_time": row.get("start_time"),
                     "determined": self._determination_with_rank(member),
                     "pred": None if self.session.blind else self.session.model_lineage(member),
-                    "end_time": row.get("end_time"), "warning": "false positive" if false_positive else None,
+                    "end_time": row.get("end_time"), "warning": "not an arthropod" if false_positive else None,
                     "note": MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK].lower() if in_track else None,
                     "aggregate": entry is not None and has_qualifier(entry.qualifier, ID_QUALIFIER_AGG),
                     "gap_s": self.run.link_gap(member, key),
@@ -5807,7 +5826,7 @@ class ValidationPage(QWidget):
             return
         current = self.verdict_panel.current_verdict()
         if not current.validated and not current.determinate_ranks():
-            QMessageBox.information(self, "Batch determination",
+            QMessageBox.information(self, "Copy determination",
                                     "Determine the shown track first, then copy it to the selection.")
             return
         if not self._confirm_batch(len(targets), "copy determination"):
@@ -5837,8 +5856,8 @@ class ValidationPage(QWidget):
         if current.false_positive:
             return  # cannot be linked
         if not current.validated and not current.determinate_ranks():
-            QMessageBox.information(self, "Apply determination",
-                                    "Determine the shown track first, then apply it to the linked tracks.")
+            QMessageBox.information(self, "Copy determination",
+                                    "Determine the shown track first, then copy it to the linked tracks.")
             return
         members = [m["key"] for m in self._link_group if not m.get("is_current") and m.get("in_queue")]
         targets: list[TrackKey] = []
@@ -5867,7 +5886,7 @@ class ValidationPage(QWidget):
                 conflicts.append((key, reasons))
         if not targets:
             self._show_message("The linked tracks already have this determination" if unchanged
-                               else "No linked track of your queue to apply it to")
+                               else "No linked track of your queue to copy it to")
             return
         if conflicts:
             targets = self._confirm_linked_conflicts(self._current, targets, conflicts)
@@ -5880,7 +5899,7 @@ class ValidationPage(QWidget):
         self._update_progress()
         self._save_timer.start()
         notes = self._relink_notes(relinked)
-        self._show_message(f"Determination applied to {changed} linked track{'s' if changed != 1 else ''}"
+        self._show_message(f"Determination copied to {changed} linked track{'s' if changed != 1 else ''}"
                            + (" (shown track confirmed)" if confirmed else "")
                            + (f" · {unchanged} already had it" if unchanged else "")
                            + (f" · relinked {notes}" if notes else ""),
@@ -5902,12 +5921,12 @@ class ValidationPage(QWidget):
         others = [key for key in targets if key not in conflicting]
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Icon.Question)
-        msg.setWindowTitle("Apply determination")
+        msg.setWindowTitle("Copy determination")
         msg.setText(f"Check {'this linked track' if len(conflicts) == 1 else 'these linked tracks'} first:\n\n"
                     + "\n".join(lines)
-                    + f"\n\nApply the determination of the shown track ID {shown[2]} to "
+                    + f"\n\nCopy the determination of the shown track ID {shown[2]} to "
                     + ("it" if len(conflicts) == 1 else "them") + " as well?")
-        all_btn = msg.addButton(f"Apply to all {len(targets)}" if len(targets) > 1 else "Apply",
+        all_btn = msg.addButton(f"Copy to all {len(targets)}" if len(targets) > 1 else "Copy",
                                 QMessageBox.ButtonRole.AcceptRole)
         others_btn = (msg.addButton(f"Only the other {len(others)}", QMessageBox.ButtonRole.ActionRole)
                       if others else None)
@@ -6130,7 +6149,7 @@ class StatsDialog(QDialog):
         header.addWidget(self.header_label, 1)
         self.low_quality_cb = QCheckBox("Include not-assessable tracks")
         self.low_quality_cb.setToolTip("Include tracks flagged as low image quality or as showing different taxa "
-                                       "(in the crops or along the track) in the accuracy statistics")
+                                       "(in the crops or along the track) in the accuracy and precision statistics")
         self.low_quality_cb.toggled.connect(lambda _: self._refresh())
         header.addWidget(self.low_quality_cb)
         self.uncertain_cb = QCheckBox("Include uncertain (inc.)")
@@ -6167,7 +6186,7 @@ class StatsDialog(QDialog):
         self._add_tab("Verdicts", ["verdicts"])
         if self.stratified:
             self._add_tab("Sample", ["strata"])
-        self._add_tab("Agreement by rank", ["agreement"], caveats=True)
+        self._add_tab("Accuracy by rank", ["agreement"], caveats=True)
         self._add_tab("Accuracy by probability bin", ["reliability"])
         self._add_tab("Per predicted taxon", ["taxa"])
         self._add_tab("Confusions", ["confusions"])
@@ -6227,7 +6246,7 @@ class StatsDialog(QDialog):
         self.header_label.setText(
             f"<b>{validated}</b> of {total} sampled tracks validated"
             + (f" ({prefilled.height} pre-filled from earlier sessions, {n_edited} of them edited"
-               + (f", {n_others} verdicts by other validators" if n_others else "") + ")"
+               + (f", {n_others} determinations by other validators" if n_others else "") + ")"
                if prefilled.height else "")
             + (f" ({n_detected} arthropod tracks of {n_ind} individuals)" if n_ind != n_detected else "")
             + (f" · {n_added} {'track' if n_added == 1 else 'tracks'} added with {'its' if n_added == 1 else 'their'} "
@@ -6235,7 +6254,7 @@ class StatsDialog(QDialog):
                if (n_added := int(self.session.meta["n_added_linked"])) else "")
             + f" · {n_inc} uncertain (inc.){' (excluded)' if not include_inc and n_inc else ''}"
             f" · {in_crops} different taxa in crops · {in_track} different taxa in track · {low} low image quality"
-            f"{' (excluded from accuracies)' if not include_low and (low or in_crops or in_track) else ''}"
+            f"{' (excluded from accuracy and precision)' if not include_low and (low or in_crops or in_track) else ''}"
             f" · {self._population_text()}"
             f" · model rank <b>{self.model_rank}</b>"
             + (" · <b>blind</b> session" if self.session.blind else "")
@@ -6277,7 +6296,7 @@ class StatsDialog(QDialog):
         self._fill("confusions", confusion_pairs(frame, rank, include_not_assessable=include_low,
                                                  include_uncertain=include_inc), empty_text=(
             f"No disagreements: the validator confirmed the model's {rank} on all {n_comparable} comparable tracks."
-            if n_comparable else f"No comparable tracks at {rank} rank yet (see 'Agreement by rank')."
+            if n_comparable else f"No comparable tracks at {rank} rank yet (see 'Accuracy by rank')."
         ))
         if self.other_sessions:
             self._fill_validators()
@@ -6393,7 +6412,7 @@ class StatsDialog(QDialog):
         self._fill("validators", df)
         self.tables["validators"].setToolTip(
             "Agreement with the other sessions of this run on the tracks both determined independently: each "
-            "session counts only its validator's own determinations, and tracks where one session's entry came "
+            "session counts only its validator's own determinations, and tracks where one session's validation came "
             "from the other's by pre-filling are left out, also once changed. A session of the same validator is "
             "a test-retest comparison (their own consistency), not inter-rater agreement."
         )
@@ -6677,11 +6696,11 @@ def _fmt_time(value: Any) -> str:
 
 
 def _apply_linked_label(targets: int) -> str:
-    """Return the label of 'Apply determination' with the number of linked tracks it writes to (none: no count).
+    """Return the label of 'Copy determination' with the number of linked tracks it writes to (none: no count).
 
     The count follows a middle dot: parentheses in the verdict form name shortcuts.
     """
-    return f"Apply determination · {targets}" if targets else "Apply determination"
+    return f"Copy determination · {targets}" if targets else "Copy determination"
 
 
 def _header_item(table: QTableWidget, col: int) -> QTableWidgetItem:

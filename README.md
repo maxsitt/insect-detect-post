@@ -34,10 +34,10 @@ AI-based classification and metadata aggregation into a single configurable pipe
   [Ultralytics](https://docs.ultralytics.com/tasks/classify) YOLO classification model.
 - **Crop sorting** - automatically move cropped detections into subdirectories, either
   by each individual prediction or by the final prediction of the whole track.
-- **Metadata processing** - aggregate image-level predictions into per-track results
-  with weighted probabilities. Filter tracks by detection confidence, duration, and
-  prediction probability.
-- **Validation** - check the track-level predictions manually in a dedicated window,
+- **Metadata processing** - aggregate image-level predictions into per-track results with weighted
+  probabilities (a **track** is one individual followed over consecutive frames, identified by its
+  tracking ID). Filter tracks by detection confidence, duration, and prediction probability.
+- **Validation** - check the final predictions of the tracks manually in a dedicated window,
   on all tracks or a stratified subsample, and get a corrected dataset plus the model's
   error rates (including accuracy per rank, precision per taxon).
 - **Config profiles** - save, switch between and reuse multiple named configuration
@@ -46,7 +46,8 @@ AI-based classification and metadata aggregation into a single configurable pipe
   that inspects the source dataset, reports live progress and supports cancelling
   a running pipeline at any time.
 - **Command line** - run the pipeline with settings from a config file without the GUI,
-  e.g. on a headless server, with the same functionality and results as the GUI.
+  e.g. on a headless server, with the same processing and results as the GUI (validation
+  needs the GUI).
 
 ---
 
@@ -115,13 +116,13 @@ There are three installation options:
     uv sync --extra cpu
     ```
 
-2. GPU with CUDA 13 support:
+2. NVIDIA GPU with CUDA 13 support:
 
     ``` bash
     uv sync --extra cuda132
     ```
 
-3. Legacy GPU with CUDA 12 support:
+3. Legacy NVIDIA GPU with CUDA 12 support:
 
     ``` bash
     uv sync --extra cuda126
@@ -130,12 +131,13 @@ There are three installation options:
 > [!NOTE]
 > The `cuda132`/`cuda126` options require a matching NVIDIA GPU driver.
 > Run `nvidia-smi` and check the reported `CUDA Version` (top right)
-> to see the maximum CUDA version your installed driver supports.
+> to see the maximum CUDA version your installed driver supports:
+> with 13.0 or higher use `cuda132`, with 12.x use `cuda126`.
 
 ### Update
 
-Running the GUI checks for updates on each start. If a new version is available,
-show all changes and confirm the installation with the `Update available` button.
+The GUI checks for updates on each start. If a new version is available, click the `Update available`
+button, check the changes under `Show Details...` and confirm with `Install Update`.
 Restart the application afterwards to use the new version.
 
 You can also update from the command line:
@@ -147,8 +149,8 @@ uv run --no-sync update
 
 Python packages are re-synced if the dependencies changed, keeping your installed
 `cpu`/`cuda126`/`cuda132` extra. An update installed from the GUI never replaces
-packages while they are in use, so if the dependencies changed, the required
-`uv sync --extra <cpu|cuda126|cuda132>` command is shown after the update instead.
+packages while they are in use, so if the dependencies changed, the `uv sync` command with
+your extra is shown after the update instead: close the application, then run it.
 
 > [!NOTE]
 > Your configuration is never modified by an update. Config files are not tracked by
@@ -160,8 +162,8 @@ packages while they are in use, so if the dependencies changed, the required
 ## Usage
 
 > [!IMPORTANT]
-> Always include `--no-sync`. Running `uv run gui` or `uv run process` without it re-syncs
-> the environment without your chosen extra, which uninstalls PyTorch and the ONNX runtime.
+> Always include `--no-sync`. Running `uv run gui` (or `process`, `validate`, `update`) without it
+> re-syncs the environment without your chosen extra, which uninstalls PyTorch and the ONNX runtime.
 
 ### GUI
 
@@ -181,10 +183,10 @@ uv run --no-sync gui
 4. **Run the pipeline** - progress and log messages are shown live, and a run can
    be cancelled at any time.
 
-Models and supporting files referenced in the configuration (e.g. classification models,
-the BioCLIP-to-GBIF species mapping of all Arthropoda in the BioCLIP Tree of Life, used to
-build per-country and per-continent region filters) are downloaded automatically on first use
-from the release assets.
+Models listed in `models/models.json` and supporting files (e.g. the BioCLIP-to-GBIF
+species mapping of all Arthropoda in the BioCLIP Tree of Life, used to build per-country and
+per-continent region filters) are downloaded automatically on first use from the release
+assets. Your own Ultralytics model files (`.pt`/`.onnx`) can be placed in `models/`.
 
 > [!NOTE]
 > The BioCLIP 2 model and associated files are downloaded from Hugging Face on first use,
@@ -207,19 +209,21 @@ uv run --no-sync process --help
 
 ### Configuration profiles
 
-Configuration files are stored as `.yaml` files in the `configs/` directory. The
-active profile is tracked in `config_selector.yaml` and can be switched, created
-or updated from the GUI, so different processing setups (e.g. per project or per
-classifier) can be saved and reused without editing YAML manually.
+Each profile is a config file (`.yaml`) in the `configs/` directory. Switch the active config
+file with the `Active Config` dropdown in the GUI (it is stored in `config_selector.yaml`), and
+save changes with `Save Config`, to the active config file or with `Save As...` to a new one. This
+way, different processing setups (e.g. per project or per classifier) can be saved and reused without
+editing YAML manually.
 
 The default config file (`config.yaml`) and the config selector file are created
 automatically on first launch. Both are ignored by git, together with all profiles
 you create, which means your settings are never modified or removed by an update.
 
 To restore the default values, use the `Reset to Defaults` button in the GUI.
-This resets all settings of the active profile while keeping the selected source
-and output paths. Alternatively, delete `config.yaml` and restart the GUI to
-recreate it from scratch, which also clears both paths.
+This resets all settings of the active config file while keeping the selected source
+and output directories. Press `Save Config` afterwards to keep the defaults. Alternatively,
+delete `config.yaml` and restart the GUI to recreate it from scratch, which also
+clears both directories.
 
 <details>
 <summary>Default YAML configuration</summary>
@@ -308,7 +312,7 @@ Each run creates a timestamped directory under `data_processed/` in your output 
         │   ├── <source>_metadata_merged.csv               # all source metadata, harmonized
         │   ├── <source>_metadata_merged_classified.csv    # + per-image predictions
         │   ├── ..._classified_candidates.csv              # per-track candidate predictions
-        │   ├── ..._classified_final.csv                   # one row per track (best prediction)
+        │   ├── ..._classified_final.csv                   # one row per track (final prediction)
         │   └── ..._classified_final_validated_<validator>_<started>.csv  # final + validation
         ├── validation/                                    # validation sessions + statistics
         └── images/
@@ -318,15 +322,15 @@ Each run creates a timestamped directory under `data_processed/` in your output 
 
 `..._classified_final.csv` is the file to use for analysis of the raw model predictions,
 `..._classified_final_validated_<validator>_<started>.csv` for analyzing the corrected data
-after validation. Both have one row per tracking ID including its final prediction and
-weighted probability, the validated file adds the verdicts and determinations.
+after validation. Both have one row per track including its final prediction and
+weighted probability, the validated file adds the validations.
 
 For BioCLIP predictions at species rank, the candidates and final CSVs also carry
 `gbif_species` and `gbif_species_key`: the accepted GBIF species (Catalogue of Life) of the
 predicted Tree of Life species, empty if it has none. Further details such as the GBIF
-lineage or IUCN category can be joined from the species mapping
-(`filters/bioclip_gbif_species_mapping_*.csv`) on `gbif_species_key`, whose provenance record
-is copied into the run's `filters/` folder.
+lineage or IUCN category can be joined from the species mapping on `gbif_species_key`
+(`filters/bioclip_gbif_species_mapping_*.csv` in your insect-detect-post folder), whose
+provenance record is copied into the run's `filters/` folder.
 
 ---
 
@@ -335,17 +339,18 @@ is copied into the run's `filters/` folder.
 All settings are validated with [Pydantic](https://pydantic.dev/docs/) - out-of-range
 numeric values are automatically clamped to their allowed bounds and a warning is
 logged. `bioclip` and `ultralytics` are mutually exclusive (enable only one
-classifier), as are `sort_crops` and `sort_tracks`. Crop sorting and metadata processing
-both require classification results, so one of the two classifiers must be enabled.
+classifier), as are `sort_crops` and `sort_tracks`. Classification requires cropping, so
+`processing.crop` is switched on whenever a classifier is enabled. Crop sorting requires an
+enabled classifier; metadata processing is skipped without one.
 `metadata.filter_tracks.min_dur_s` must not be greater than `max_dur_s`.
 
 ### General
 
-| Setting       | Type / Options   | Default | Description                                                               |
-|---------------|------------------|---------|---------------------------------------------------------------------------|
-| `source_path` | `string \| null` | `null`  | Full path to the source directory containing images and metadata.         |
-| `output_path` | `string \| null` | `null`  | Full path to the output directory where all results will be saved.        |
-| `device`      | `cpu`, `cuda`    | `cpu`   | Device used for model inference. `cuda` requires a GPU with CUDA support. |
+| Setting       | Type / Options   | Default | Description                                                                                         |
+|---------------|------------------|---------|-----------------------------------------------------------------------------------------------------|
+| `source_path` | `string \| null` | `null`  | Full path to the source directory containing images and metadata.                                   |
+| `output_path` | `string \| null` | `null`  | Full path to the output directory where all results will be saved.                                  |
+| `device`      | `cpu`, `cuda`    | `cpu`   | Device used for model inference (`Enable GPU` in the GUI). `cuda` requires a GPU with CUDA support. |
 
 ### Image Processing
 
@@ -361,31 +366,32 @@ Post-processing settings applied to full-frame images.
 
 Classification settings applied to cropped detections.
 
-| Setting                                               | Type / Options                                                                                  | Default                                          | Description                                                                                                                                                   |
-|-------------------------------------------------------|-------------------------------------------------------------------------------------------------|--------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `classification.bioclip.enabled`                      | `bool`                                                                                          | `true`                                           | Enable classification with the BioCLIP 2 model (via [`pybioclip`](https://github.com/Imageomics/pybioclip) package).                                          |
-| `classification.bioclip.batch_size`                   | `int` (1-256)                                                                                   | `16`                                             | Batch size used for BioCLIP inference. Higher = faster, but uses more memory (GPU VRAM if device: cuda, system RAM otherwise).                                |
-| `classification.bioclip.rank`                         | `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species`                             | `species`                                        | Predict to selected taxonomic level. For ranks above species, species-level probabilities are summed up to the target rank.                                   |
-| `classification.bioclip.filter_arthropods.enabled`    | `bool`                                                                                          | `true`                                           | Restrict BioCLIP predictions to the selected arthropod groups and/or GBIF occurrence in the selected countries or continents.                                 |
-| `classification.bioclip.filter_arthropods.taxa`       | `all`, `Insecta`, `Arachnida`, `Diplopoda`, `Chilopoda`, `Isopoda`                              | `[Insecta, Arachnida]`                           | Arthropod groups that predictions are restricted to; multiple can be selected. `all` covers the whole phylum Arthropoda.                                      |
-| `classification.bioclip.filter_arthropods.countries`  | country codes                                                                                   | `[]`                                             | Countries that predictions are restricted to (based on GBIF occurrence records). Empty for no restriction by country. Cannot be combined with `continents`.   |
-| `classification.bioclip.filter_arthropods.continents` | `AFRICA`, `ANTARCTICA`, `ASIA`, `EUROPE`, `NORTH_AMERICA`, `OCEANIA`, `SOUTH_AMERICA`           | `[]`                                             | Continents that predictions are restricted to (based on GBIF occurrence records). Empty for no restriction by continent. Cannot be combined with `countries`. |
-| `classification.ultralytics.enabled`                  | `bool`                                                                                          | `false`                                          | Enable classification with a custom Ultralytics YOLO classification model.                                                                                    |
-| `classification.ultralytics.batch_size`               | `int` (1-256)                                                                                   | `16`                                             | Batch size used for Ultralytics inference. Higher = faster, but uses more memory (GPU VRAM if device: cuda, system RAM otherwise).                            |
-| `classification.ultralytics.model`                    | `string`                                                                                        | `platform_insect-detect_yolo26s-cls_v1-0-0.onnx` | Filename of the Ultralytics classification model, downloaded automatically from the models registry on first use.                                             |
-| `classification.sort_crops.enabled`                   | `bool`                                                                                          | `false`                                          | Move cropped detections into subdirectories based on the individual prediction.                                                                               |
-| `classification.sort_tracks.enabled`                  | `bool`                                                                                          | `true`                                           | Move all crops belonging to a track into one subdirectory based on the track's final prediction.                                                              |
+| Setting                                               | Type / Options                                                                        | Default                                          | Description                                                                                                                                                   |
+|-------------------------------------------------------|---------------------------------------------------------------------------------------|--------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `classification.bioclip.enabled`                      | `bool`                                                                                | `true`                                           | Enable classification with the BioCLIP 2 model (via [`pybioclip`](https://github.com/Imageomics/pybioclip) package).                                          |
+| `classification.bioclip.batch_size`                   | `int` (1-256)                                                                         | `16`                                             | Batch size used for BioCLIP inference. Higher = faster, but uses more memory (GPU VRAM if device: cuda, system RAM otherwise).                                |
+| `classification.bioclip.rank`                         | `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species`                   | `species`                                        | Predict to selected taxonomic level. For ranks above species, species-level probabilities are summed up to the target rank.                                   |
+| `classification.bioclip.filter_arthropods.enabled`    | `bool`                                                                                | `true`                                           | Restrict BioCLIP predictions to the selected arthropod taxa and/or GBIF occurrence in the selected countries or continents.                                   |
+| `classification.bioclip.filter_arthropods.taxa`       | `all`, `Insecta`, `Arachnida`, `Diplopoda`, `Chilopoda`, `Isopoda`                    | `[Insecta, Arachnida]`                           | Arthropod taxa that predictions are restricted to; multiple can be selected. `all` covers the whole phylum Arthropoda.                                        |
+| `classification.bioclip.filter_arthropods.countries`  | two-letter country codes (e.g. `DE`, `ES`)                                            | `[]`                                             | Countries that predictions are restricted to (based on GBIF occurrence records). Empty for no restriction by country. Cannot be combined with `continents`.   |
+| `classification.bioclip.filter_arthropods.continents` | `AFRICA`, `ANTARCTICA`, `ASIA`, `EUROPE`, `NORTH_AMERICA`, `OCEANIA`, `SOUTH_AMERICA` | `[]`                                             | Continents that predictions are restricted to (based on GBIF occurrence records). Empty for no restriction by continent. Cannot be combined with `countries`. |
+| `classification.ultralytics.enabled`                  | `bool`                                                                                | `false`                                          | Enable classification with a custom Ultralytics YOLO classification model.                                                                                    |
+| `classification.ultralytics.batch_size`               | `int` (1-256)                                                                         | `16`                                             | Batch size used for Ultralytics inference. Higher = faster, but uses more memory (GPU VRAM if device: cuda, system RAM otherwise).                            |
+| `classification.ultralytics.model`                    | `string`                                                                              | `platform_insect-detect_yolo26s-cls_v1-0-0.onnx` | Filename of the Ultralytics classification model: a model listed in `models/models.json` (downloaded on first use) or a `.pt`/`.onnx` file in `models/`.      |
+| `classification.sort_crops.enabled`                   | `bool`                                                                                | `false`                                          | Move cropped detections into subdirectories based on the individual prediction.                                                                               |
+| `classification.sort_tracks.enabled`                  | `bool`                                                                                | `true`                                           | Move all crops belonging to a track into one subdirectory based on the track's final prediction. Tracks removed by the crop or track filters stay unsorted.   |
 
 #### Filter files
 
 Country and continent filters are built on first use by querying the GBIF occurrence API
-(this can take a few minutes) and are then cached in `filters/`. The scripts that regenerate
+(this can take a few minutes) and are then cached in the `filters/` folder of your
+insect-detect-post installation. The scripts that regenerate
 the underlying reference data (`filters/resolve_gbif_country_codes.py`,
 `filters/build_bioclip_gbif_species_mapping.py`) only need to be re-run when GBIF's country
 enumeration or the BioCLIP Tree of Life version changes.
 
 A species is included in a region's filter if GBIF has at least 3 occurrence records of it in
-that region (default of `MIN_OCCURRENCE_COUNT` in `constants.py`). With several countries or
+that region (`MIN_OCCURRENCE_COUNT` in `constants.py`). With several countries or
 continents selected, this applies to each region on its own, not to their sum. Rare or rarely
 recorded species can therefore be missing from a filter even if they occur in the region.
 Records of absences (looked for, but not found) and fossil specimens are not counted.
@@ -416,34 +422,36 @@ than the continent.
 
 ### Metadata Processing
 
-Metadata processing settings applied to the final results. Crop filters drop single crops before the
-track values (duration, mean confidence, weighted probability) are calculated, track filters then
-drop whole tracking IDs.
+Metadata processing settings applied to the final results. Crop filters ignore single crops when the
+track values (duration, mean confidence, weighted probability) are calculated (the crop files are
+kept), track filters then remove whole tracks. The weighted probability of a track's prediction is its
+mean probability, lowered when only some of the track's crops were predicted as this taxon (mean
+probability × share of these crops).
 
-| Setting                                         | Type / Options    | Default  | Description                                                                                                     |
-|-------------------------------------------------|-------------------|----------|-----------------------------------------------------------------------------------------------------------------|
-| `metadata.filter_crops.enabled`                 | `bool`            | `false`  | Filter crops based on detection confidence and prediction probability, before track aggregation.                |
-| `metadata.filter_crops.min_det_conf`            | `float` (0-1)     | `0.2`    | Minimum detection confidence required to keep a crop (`0` turns it off).                                        |
-| `metadata.filter_crops.min_pred_prob`           | `float` (0-1)     | `0.1`    | Minimum probability of the crop's top-1 prediction required to keep a crop (`0` turns it off).                  |
-| `metadata.filter_tracks.enabled`                | `bool`            | `false`  | Filter tracking IDs based on tracking duration, mean detection confidence and weighted prediction probability.  |
-| `metadata.filter_tracks.min_dur_s`              | `float` (0-600)   | `2.0`    | Minimum total tracking duration (seconds, one decimal place) required to keep a tracking ID (`0` turns it off). |
-| `metadata.filter_tracks.max_dur_s`              | `float` (0-21600) | `3600.0` | Maximum total tracking duration (seconds, one decimal place) to keep a tracking ID (`0`: single crop only).     |
-| `metadata.filter_tracks.min_det_conf_mean`      | `float` (0-1)     | `0.2`    | Minimum mean detection confidence required to keep a tracking ID (`0` turns it off).                            |
-| `metadata.filter_tracks.min_pred_prob_weighted` | `float` (0-1)     | `0.2`    | Minimum weighted mean probability of the final prediction required to keep a tracking ID (`0` turns it off).    |
-| `metadata.estimate_size.enabled`                | `bool`            | `false`  | Estimate physical size based on bounding box dimensions and frame size (millimeters).                           |
-| `metadata.estimate_size.frame_width_mm`         | `int` (10-1000)   | `230`    | Physical width of the camera frame (millimeters).                                                               |
-| `metadata.estimate_size.frame_height_mm`        | `int` (10-1000)   | `130`    | Physical height of the camera frame (millimeters).                                                              |
+| Setting                                         | Type / Options    | Default  | Description                                                                                               |
+|-------------------------------------------------|-------------------|----------|-----------------------------------------------------------------------------------------------------------|
+| `metadata.filter_crops.enabled`                 | `bool`            | `false`  | Ignore crops below the thresholds when the track values are calculated (crop files are kept).             |
+| `metadata.filter_crops.min_det_conf`            | `float` (0-1)     | `0.2`    | Minimum detection confidence of a crop to count for the track values (`0` turns it off).                  |
+| `metadata.filter_crops.min_pred_prob`           | `float` (0-1)     | `0.1`    | Minimum probability of the crop's top-1 prediction to count for the track values (`0` turns it off).      |
+| `metadata.filter_tracks.enabled`                | `bool`            | `false`  | Filter tracks based on tracking duration, mean detection confidence and weighted prediction probability.  |
+| `metadata.filter_tracks.min_dur_s`              | `float` (0-600)   | `2.0`    | Minimum total tracking duration (seconds, one decimal place) required to keep a track (`0` turns it off). |
+| `metadata.filter_tracks.max_dur_s`              | `float` (0-21600) | `3600.0` | Maximum total tracking duration (seconds, one decimal place) to keep a track (`0`: single crop only).     |
+| `metadata.filter_tracks.min_det_conf_mean`      | `float` (0-1)     | `0.2`    | Minimum mean detection confidence required to keep a track (`0` turns it off).                            |
+| `metadata.filter_tracks.min_pred_prob_weighted` | `float` (0-1)     | `0.2`    | Minimum weighted probability of the final prediction required to keep a track (`0` turns it off).         |
+| `metadata.estimate_size.enabled`                | `bool`            | `false`  | Estimate physical size based on bounding box dimensions and frame size (millimeters).                     |
+| `metadata.estimate_size.frame_width_mm`         | `int` (10-1000)   | `230`    | Width of the area covered by the camera frame (millimeters).                                              |
+| `metadata.estimate_size.frame_height_mm`        | `int` (10-1000)   | `130`    | Height of the area covered by the camera frame (millimeters).                                             |
 
 ---
 
 ## Validation
 
 Check the model predictions of a processed run manually, one **track** at a time.
-A validation gives you:
+Validating a run gives you:
 
-- a **corrected dataset** - your determinations next to the model predictions of the validated tracks
+- a **corrected dataset** - your validations next to the model predictions of the validated tracks
 - the **error rates** of the model - accuracy per rank, precision per predicted taxon and accuracy per
-  probability range, e.g. to report them or to choose an informed `min_pred_prob_weighted` threshold
+  probability range, e.g. to report them or to choose an informed minimum probability threshold for future runs
 
 Open the validation window with `Validate Results` in the main window (also offered when a run has
 finished), or start it on its own:
@@ -452,44 +460,50 @@ finished), or start it on its own:
 uv run --no-sync validate
 ```
 
-Only runs classified with BioCLIP 2 can be validated. Press `F1` in the window for the validation
-guidelines and all keyboard shortcuts.
+Only BioCLIP 2 predictions can be validated. Once a session is open, press `F1` or `Help`
+for the validation guidelines and all keyboard shortcuts.
 
 ### Workflow
 
-1. **Start a session** - select a processed run (`data_processed/<timestamp>_<source>_processed`) and
-   enter your name as validator. Optional:
+1. **Start a session** - select a processed run as `Run Directory`
+   (`data_processed/<timestamp>_<source>_processed`) and enter your name as validator. Optional:
    - **Blind determination** - the model prediction stays hidden until you have entered your own.
    - **Track selection** - only tracks within a duration or weighted-probability range, of selected
      camera settings, recording periods or predicted taxa.
    - **Stratified subsample** - a random sample of up to *n* tracks per stratum (predicted taxon,
      probability range, camera setting) instead of every track: representative error rates for a
-     fraction of the work.
+     fraction of the work. With `Min. tracks per stratum`, strata with fewer tracks are left out.
 2. **Validate the tracks** - confirm the prediction (fully or down to a rank), correct it, or mark the
-   track as not an arthropod (false positive) or not determinable. Qualifiers (uncertain, aggregate)
-   and flags (same individual, multiple individuals, low image quality) record additional information.
-   A species you can tell apart but not name is recorded as a **morphospecies** of its genus
-   (e.g. *Bombus* sp. red-tailed), from a list the session keeps.
+   track as not an arthropod (false positive) or not determinable. Sex, qualifiers (uncertain,
+   aggregate) and flags (multiple individuals of the same or different taxa, low image quality) add
+   details; tags and a note record your own remarks. Tracks of one individual that the tracker split are
+   linked as the **same individual** (`L`). A species you can tell apart but not name is recorded as a
+   **morphospecies** of its genus (e.g. *Bombus* sp. red-tailed), from a list the session keeps.
    Select several tracks to handle them at once with batch actions.
 3. **Review the results** - view/export the statistics and export the validated CSV (see below).
 
-Your **validation** of a track is everything you record for it. Its **determination** is the taxon you
-enter per rank (with sex and qualifiers), your **verdict** follows from what you enter: *agree*, *partial*
-(confirmed, but not down to the rank the run was classified to), *corrected*, *not an arthropod* or
-*not determinable*. Every change is saved automatically, so you can close the window at any time and
-resume the session later.
+Your **validation** of a track is everything you record for it, and a track counts as validated once it
+has a verdict. Its **determination** is the taxon you enter per rank, with sex and qualifiers. Your
+**verdict** follows from what you enter: *agree*, *partial* (agree, determined to a higher rank only),
+*corrected*, *not an arthropod*, *not determinable* or *not assessable* (not determinable because of low
+image quality or different taxa). Every change is saved automatically, so you can close the window at any
+time and resume the session later.
 
 ### Results
 
-- **`Statistics`** - verdicts, accuracy per rank and per probability range, precision per predicted taxon
-  (each with 95 % confidence intervals), the most frequent confusions and the agreement with other
-  sessions of the run. Tracks with low image quality or different taxa are left out of the accuracies by
-  default. For a stratified subsample, report the `_weighted` columns: they estimate the results for all
-  tracks of the sampled strata, not only the sample. `Export statistics (CSV)` saves every table.
+- **`Statistics`** - verdicts, accuracy per rank and per probability range, precision per predicted
+  taxon (each with 95 % confidence intervals), the most frequent confusions and the agreement with other
+  sessions of the run. Accuracy and precision count only determined arthropod tracks and, by default,
+  leave out tracks with low image quality or different taxa. Tracks added with an individual (see below)
+  are left out of all statistics. For a stratified subsample, report the `_weighted` columns: they
+  estimate the results for all tracks of the sampled strata, not only the sample. The `Data checks` tab
+  (all tracks, also those added with an individual) lists individuals whose linked tracks have different
+  determinations. `Export statistics (CSV)` saves every table.
 - **`Export validated CSV`** - writes `..._classified_final_validated_<validator>_<started>.csv` next to
-  the final CSV: every track of the run with your verdict and determination, plus `combined_<rank>` -
-  your taxon for validated tracks, none for false positives, the model's for all other tracks
-  (`combined_source` tells which). `combined_morphospecies` holds your morphospecies (e.g.
+  the final CSV: every track of the run with your validations, plus `combined_<rank>` - the determined
+  taxon for validated tracks, none for false positives, the model's for all other tracks
+  (`combined_source` tells which). `validator` names who made each determination (a pre-filled one keeps
+  its validator). `combined_morphospecies` holds your morphospecies (e.g.
   `Bombus sp. red-tailed`), a track has either a species or a morphospecies. Tracks linked as the same
   individual share an `individual_id`: they are one insect, so count them once or treat them as one group
   in your own statistics (their results are not independent).
@@ -499,10 +513,10 @@ Every session is identified by its validator and its start time (`<started>` = `
 
 ``` text
 <run>/validation/
-├── <validator>_<started>_validation.csv    # one row per sampled track: verdict and determination
+├── <validator>_<started>_validation.csv    # one row per track of the session: its validation
 ├── <validator>_<started>_validation.json   # sampling settings, provenance and UI state
 ├── <validator>_<started>_validation.log    # application log while the session is open
-├── <validator>_<started>_history.jsonl     # every change (audit trail)
+├── <validator>_<started>_history.jsonl     # all major changes (audit trail)
 └── stats_<validator>_<started>/            # exported statistics tables and summary.json
 ```
 
@@ -511,68 +525,70 @@ Every session is identified by its validator and its start time (`<started>` = `
 Each session keeps its own track selection and subsample, so a run can be split between validators
 (e.g. one expert for Syrphidae, another for bees) or validated in parts (e.g. one month per session).
 Validate the same tracks in two sessions only on purpose: `Statistics` compares them as a re-check of
-the same validator or as agreement between validators. Each session only counts its own validator's
-determinations, and tracks where one session's entry came from the other's by pre-filling are left out,
-also once changed. For a re-check of your own consistency, start a session without pre-fill.
+the same validator or as agreement between validators. The comparison uses only the determinations
+each validator made themselves: a determination taken over from another validator by pre-filling is
+left out, and so is a track whose validation one session took over from the other, even if it was
+changed later. For a re-check of your own consistency, start a session without pre-fill.
 
 - **Splitting one design** - create one session as a template, then start each part with
   `Copy settings` and add only a taxa filter, at the rank of the strata. With the same strata and
   seed, every part samples exactly the tracks the whole design would have sampled for its taxa.
-- **Pre-filling a new session** - pick sessions of any validator in `Pre-fill new session from:` above
-  `Start new validation session` to start with the validations of those sessions (the latest wins, the
-  count next to it says on how many tracks their determinations conflict) on the tracks the new session
-  samples. The sample itself stays the same, and a blind session can only be pre-filled from blind
-  sessions. If the sample contains only some tracks of a linked individual, its other tracks are added
-  after the sample (the setup shows how many, filter `Added with individual`), so that every individual
-  stays whole: you validate them like the others, but the statistics leave them out. For example, one
-  person links and checks a whole run, then experts get subsamples of their taxa with everything in
-  place, or you take a larger subsample with the same strata and seed: it contains the smaller one, whose
-  validations arrive pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay validated;
-  once you change anything on one, it counts as edited. A track pre-filled without a verdict (only links,
-  flags, tags or notes) becomes your own with your first verdict and is no longer marked. A determination
-  keeps the validator who made it (the `validator` column, *determined by* on the validation page) until
-  someone changes it; notes, tags, flags and links do not change it. The sessions table names the sources
-  of a pre-filled session (`Pre-filled from`), and the morphospecies names of the sources are added to
-  the new session's list. Morphospecies names are plain text: validators of one run should agree on them.
-- **One validated CSV** - select the sessions with Ctrl- or Shift-click and press `Export validated CSV`.
-  The dialog lists them by start time, latest first: a track validated in several sessions gets the
-  validation of the highest one (*priority*, move a session up to let it win, e.g. an expert's session
-  over an overview session), or the deepest taxon all its sessions agree on (*lowest common ancestor*,
-  a track marked *not an arthropod* in one session and determined in another becomes not determinable).
-  Links, flags, tags and notes always come from the highest session; a link to a track another session
-  marked *not an arthropod* moves to the tracks it was linked to, so the individual stays whole. A track
-  a session took over by pre-filling is no second opinion on its source, also once changed (see below).
-  Sessions of a run processed again are refused.
-  With one session selected, the button writes the same file as on the validation page.
+- **Pre-filling a new session** - pick sessions of any validator in `Pre-fill new session from:` to
+  start with their validations on the tracks the new session samples. Where they differ, the latest
+  wins; the count next to the list shows on how many tracks their determinations differ. The sample
+  itself stays the same, and a blind session can only be pre-filled from blind sessions. If the sample
+  contains only some tracks of a linked individual, its other tracks are added after the sample (the
+  setup shows how many, filter `Added with individual`), so that every individual stays whole: you
+  validate them like the others, but the statistics leave them out. For example, one person links and
+  checks a whole run, then experts get subsamples of their taxa with everything in place, or you take a
+  larger subsample with the same strata and seed: it contains the smaller one, whose validations arrive
+  pre-filled. Pre-filled tracks are marked (filter `Pre-filled`) and stay validated; once you change
+  anything on one, it counts as edited. A track pre-filled without a verdict (only links, flags, tags or
+  notes) becomes your own with your first verdict and is no longer marked. A determination keeps the
+  validator who made it (the `validator` column, *determined by* on the validation page) until someone
+  changes it; notes, tags, flags and links do not change it. The sessions table names the sources of a
+  pre-filled session (`Pre-filled from`). A new session starts with the morphospecies of the run's most
+  recently changed session, and those of the sources are added. Morphospecies names are plain text:
+  validators of one run should agree on them.
+- **One validated CSV** - select the sessions with Ctrl- or Shift-click and press `Export validated
+  CSV`. The dialog lists them by start time, latest first: a track validated in several sessions gets
+  the validation of the highest one (*priority*, move a session up to let it win, e.g. an expert's
+  session over an overview session), or the deepest taxon all its sessions agree on (*lowest common
+  ancestor*, a track marked *not an arthropod* in one session and determined in another becomes *not
+  determinable*). Whichever rule you choose, links, flags, tags and notes come from the highest session
+  that validated the track; a link to a track another session marked *not an arthropod* moves to the
+  tracks it was linked to, so the individual stays whole. A track a session took over by pre-filling is
+  no second opinion on its source, also once changed (see below). Sessions started before the run's
+  final CSV changed (e.g. edited or replaced) are refused. With one session selected, the button writes
+  the same file as on the validation page.
 
 ``` text
 <run>/metadata/..._classified_final_validated_multi_<time>/
 ├── ..._classified_final_validated_multi_<time>.csv   # every track of the run, as the session export
-├── verdict_conflicts.csv                             # every verdict of the tracks validated in several sessions
+├── validation_conflicts.csv                          # the validations of tracks validated in several sessions
 ├── provenance.json                                   # rule, session order, checksums, counts, moved links
 └── validation_sessions/                              # copies of the session files the CSV is made from
 ```
 
-The CSV adds `validation_session` (the session(s) of the verdict), `validation_n_sessions` (how many
-independent verdicts the track has, a revision counts with its source) and `validation_conflict` (how they
-differ: `different_depth`, `different_taxa` or `false_positive_disputed`). `validator` names who made each
-determination. Before analyzing it:
+The CSV adds `validation_session` (the session(s) of the validation), `validation_n_sessions` (how many
+independent validations the track has, a revision counts with its source) and `validation_conflict` (how
+they differ: `different_depth`, `different_taxa` or `false_positive_disputed`). Before analyzing it:
 
-- Report the statistics of each session, they are not pooled. `stratum_id` and `stratum_n_population`
-  belong to the session in `validation_session`; both are empty for a track added with its individual
-  (not part of the sample).
-- A session that selects tracks by predicted taxon removes wrong identifications of that taxon, but
-  misses its tracks the model predicted as something else: counts of the validated taxa are corrected
-  downwards, not upwards.
+- The CSV has no pooled statistics: report the statistics of each session separately. `stratum_id` and
+  `stratum_n_population` belong to the session in `validation_session` (the first one, if several); both
+  are empty for a track added with its individual (not part of the sample).
+- A session that selects tracks by predicted taxon only checks tracks predicted as that taxon. It
+  removes wrong predictions of the taxon, but never finds its individuals that the model predicted as
+  something else, so counts of these taxa can only go down, not up.
 - The parts can differ in sampling and depth: `combined_source`, `val_lowest_rank` and
   `validation_session` tell them apart.
-- The CSV is a snapshot of the sessions at the moment of the export: verdicts added or changed later
+- The CSV is a snapshot of the sessions at the moment of the export: validations added or changed later
   are only included after exporting again.
-- Pre-filled tracks: an untouched one is still the entry of the session it came from, so that session's
-  current entry is used if it is in the export. A changed one builds on that entry: the session order picks
-  one of the two, never a conflict. Two sessions that each changed the same pre-filled entry differently are
-  a conflict. A track reset in one session, or whose verdict was taken back, has no verdict there, so
-  another session's verdict applies to it.
+- Pre-filled tracks: an untouched one still counts as the validation of the session it came from. If that
+  session is exported too, its current validation is used. A changed one builds on that validation:
+  the session order picks one of the two, never a conflict. Two sessions that each changed the same
+  pre-filled track differently are a conflict. A track reset in one session, or whose verdict
+  was taken back, has no verdict there, so another session's validation applies to it.
 - Use the same validator name in every session of one person: the `validator` column and
   `provenance.json` name each person by it, so two spellings look like two validators.
 

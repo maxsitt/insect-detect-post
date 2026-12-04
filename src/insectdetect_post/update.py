@@ -193,7 +193,7 @@ def _sync_dependencies() -> None:
     # Never sync without an extra, as this would uninstall PyTorch and the ONNX runtime
     extra = _detect_install_extra()
     if extra is None:
-        logger.warning("Could not detect the installed version. Run '%s' manually "
+        logger.warning("Could not detect the installed extra (cpu/cuda126/cuda132). Run '%s' manually "
                        "to finish the update.", sync_command())
         return
 

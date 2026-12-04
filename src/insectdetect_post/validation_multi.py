@@ -7,11 +7,11 @@ AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 The sessions are given in priority order, the first one wins. A track validated in several sessions gets
-the verdict of the first of them ('priority'), or the deepest taxon all of them agree on
+the validation of the first of them ('priority'), or the deepest taxon all of them agree on
 ('lowest_common_ancestor'). Everything but the determination (links, flags, tags, notes, effort) comes from the
-first session either way. A link to a track chosen as a false positive moves onto the tracks the false positive
-was linked to, as within a session, so the individual stays whole. The export copies the session files into
-its folder first and reads them from there, so the folder holds the exact input of its CSV.
+first session with a verdict either way. A link to a track chosen as a false positive moves onto the tracks the
+false positive was linked to, as within a session, so the individual stays whole. The export copies the session
+files into its folder first and reads them from there, so the folder holds the exact input of its CSV.
 
 A new session can be pre-filled with the entries of earlier sessions of any validator (a blind session only
 from blind ones) on the tracks it samples, by the same priority rule, latest session first. A determination
@@ -111,7 +111,7 @@ _JOIN_SEPARATOR = ";"
 # Files of the export folder
 _MULTI_SUFFIX = "_multi"
 _SESSIONS_DIR = "validation_sessions"
-_CONFLICTS_FILE = "verdict_conflicts.csv"
+_CONFLICTS_FILE = "validation_conflicts.csv"
 _PROVENANCE_FILE = "provenance.json"
 
 
@@ -186,7 +186,7 @@ class PrefillCounts(NamedTuple):
     Attributes:
         n_validated: Tracks pre-filled with a verdict.
         n_pending: Tracks pre-filled with links, flags, tags or notes only.
-        n_conflicting: Tracks of 'n_validated' with conflicting determinations in the sources (the first source's
+        n_conflicting: Tracks of 'n_validated' with different determinations in the sources (the first source's
             is used).
     """
     n_validated: int
@@ -264,8 +264,8 @@ def export_validated_sessions(
     """Write the validated CSV of several sessions into a new folder next to the run's final CSV.
 
     The folder '<final_stem>_validated_multi_<time>/' holds the CSV of the same name (the columns of the
-    single-session export plus MULTI_COLUMNS), 'verdict_conflicts.csv' (every track validated in several
-    sessions, one row per session), 'provenance.json' (rule, session order, checksums, counts and the
+    single-session export plus MULTI_COLUMNS), 'validation_conflicts.csv' (every track validated in several
+    sessions, one row per independent validation), 'provenance.json' (rule, session order, checksums, counts and the
     moved or removed links to false positives, see select_verdicts()) and 'validation_sessions/' with copies of
     the session CSVs,
     JSONs and histories, which are the files the CSV is computed from.
@@ -315,7 +315,7 @@ def export_validated_sessions(
             "run_name": run.root.name,
             "final_csv": dict(run.final_provenance),
             "taxonomy": dict(taxonomy.provenance) if taxonomy is not None else None,
-            "files": {"validated": csv_path.name, "verdict_conflicts": _CONFLICTS_FILE, "sessions": _SESSIONS_DIR},
+            "files": {"validated": csv_path.name, "validation_conflicts": _CONFLICTS_FILE, "sessions": _SESSIONS_DIR},
             "sessions": [_session_record(s, folder / _SESSIONS_DIR) for s in sessions],
             "taxonomy_differs": taxonomy_differs,
             "custom_taxa": _custom_taxa(sessions),
@@ -441,8 +441,8 @@ def prefill_session(session: ValidationSession, sources: Sequence[ValidationSess
         for entry in source.meta["morphospecies"]:
             session.add_morphospecies(entry["genus"], entry["name"])
     counts = prefill_counts(selection, queue)
-    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict (%d with conflicting determinations "
-                "in the sources), %d with links, flags, tags or notes", len(sources), counts.n_validated,
+    logger.info("Session pre-filled from %d sessions: %d tracks with a verdict (%d with different "
+                "determinations in the sources), %d with links, flags, tags or notes", len(sources), counts.n_validated,
                 counts.n_conflicting, counts.n_pending)
     return counts
 

@@ -8,7 +8,8 @@ Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 Holds the rules that decide which settings of a config can run on a given dataset, so every
 caller runs a config with the same settings and gets the same output. The GUI settings panel
-applies the same rules while it is edited. adapt_run_config() applies them to a config file.
+applies the same rules while it is edited. adapt_run_config() applies them to the config of a run
+(the config file is not changed).
 
 Classes:
     DatasetCapabilities: Processing steps a dataset supports, derived from its inspection.
@@ -107,14 +108,14 @@ def validate_paths(source_path: str | None, output_path: str | None) -> str | No
         Error message string if validation fails, None if paths are valid.
     """
     if not source_path or not source_path.strip():
-        return "No source path specified in the config"
+        return "No source directory specified in the config"
 
     source_dir = resolve_and_validate_path(source_path)
     if not source_dir:
         return f"Invalid source directory:\n{source_path}"
 
     if not output_path or not output_path.strip():
-        return "No output path specified in the config"
+        return "No output directory specified in the config"
 
     output_dir = resolve_and_validate_path(output_path)
     if not output_dir:

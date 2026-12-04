@@ -91,8 +91,8 @@ from insectdetect_post.validation_taxonomy import INDET_LABEL, VALIDATION_RANKS
 
 # Display names of the verdict types and of the multiple-individuals types (track list, panel, statistics)
 VERDICT_LABELS = {
-    "agree": "Agree", "partial": "Partially confirmed", "corrected": "Corrected", "false_positive": "False positive",
-    "indeterminate": "Indeterminate", "not_assessable": "Not assessable",
+    "agree": "Agree", "partial": "Partial", "corrected": "Corrected", "false_positive": "Not an arthropod",
+    "indeterminate": "Not determinable", "not_assessable": "Not assessable",
 }
 MULTIPLE_INDIVIDUALS_LABELS = {
     "same_taxon_in_crops": "Same taxon in crops", DIFFERENT_TAXA_IN_CROPS: "Different taxa in crops",
@@ -131,12 +131,13 @@ _STATUS_ROLES = frozenset({Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipR
 # Track list: glyph per verdict type (None = not validated)
 _VERDICT_GLYPHS: dict[str | None, str] = {
     None: "○", "agree": "✓", "partial": "◐", "corrected": "✎", "false_positive": "✕",
-    # The flag mark next to the glyph tells them apart (MARK_FLAG_LOW_QUALITY, MARK_FLAG_MULTIPLE_INDIVIDUALS)
+    # The flag mark next to the glyph tells them apart: not assessable with MARK_FLAG_LOW_QUALITY or with
+    # MARK_FLAG_MULTIPLE_INDIVIDUALS of a different-taxa type (the row tooltip names the verdict)
     "indeterminate": "?", "not_assessable": "?",
 }
 
 # Track list: taxon text of validated tracks without a determination (taxon source 'det')
-_NO_TAXON_TEXTS = {"false_positive": "false positive", "indeterminate": INDET_LABEL,
+_NO_TAXON_TEXTS = {"false_positive": "not an arthropod", "indeterminate": INDET_LABEL,
                    "not_assessable": "not assessable"}
 
 # Track list: marks of an individual's first track and of the tracks continuing it
@@ -1224,7 +1225,7 @@ class TrackListModel(QAbstractListModel):
             return f"{glyph}{quality}  {where}  ·  {self._taxon_text(row, status)}"
         if role == Qt.ItemDataRole.ToolTipRole:
             pred = "(hidden)" if self._blind and status.verdict is None else (row.get("pred") or "-")
-            verdict = VERDICT_LABELS.get(status.verdict, status.verdict) if status.verdict else "not validated"
+            verdict = VERDICT_LABELS.get(status.verdict, status.verdict) if status.verdict else "to do"
             return (f"Device: {_device_label(row)} = {row['device_id']}\nRecording session: {row['session_id']}\n"
                     f"Track ID: {row['track_id']}\n"
                     f"Prediction: {pred}\n"

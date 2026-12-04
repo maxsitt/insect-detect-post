@@ -575,8 +575,8 @@ class PipelineRunner:
 
         if not self._crop_file_cache:
             raise RuntimeError(
-                "No crop images available for classification. "
-                "Enable 'Crop Detections' to generate/copy crops."
+                "No crops available for classification: no crop could be created or copied from the "
+                "source (see the warnings above)."
             )
 
         crop_dir = self.layout.crops_dir
@@ -624,8 +624,8 @@ class PipelineRunner:
 
         if not self._crop_file_cache:
             raise RuntimeError(
-                "No crop images available for classification. "
-                "Enable 'Crop Detections' to generate/copy crops."
+                "No crops available for classification: no crop could be created or copied from the "
+                "source (see the warnings above)."
             )
 
         metadata_path = self._merged_metadata_path
@@ -699,9 +699,9 @@ class PipelineRunner:
 
         logger.info("Saved: %s", result['candidates_path'].name)
         logger.info("Saved: %s", result['final_path'].name)
-        logger.info("Kept %d/%d crops", result['crops_kept'], result['crops_total'])
-        logger.info("  - removed %d (below detection confidence threshold)", result['conf_crops_removed'])
-        logger.info("  - removed %d (below prediction probability threshold)", result['pred_crops_removed'])
+        logger.info("Used %d/%d crops for the track values", result['crops_kept'], result['crops_total'])
+        logger.info("  - ignored %d (below detection confidence threshold)", result['conf_crops_removed'])
+        logger.info("  - ignored %d (below prediction probability threshold)", result['pred_crops_removed'])
         logger.info("Kept %d/%d tracks", result['tracks_kept'], result['tracks_total'])
         logger.info("  - removed %d (no crop left after the crop filters)", result['crop_tracks_removed'])
         logger.info("  - removed %d (below minimum duration threshold)", result['min_dur_tracks_removed'])

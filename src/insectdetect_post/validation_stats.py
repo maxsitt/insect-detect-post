@@ -8,14 +8,13 @@ Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 All functions take the session table ('ValidationSession.to_frame()') of the sampled tracks (see
 sampled_tracks(): tracks added with their individual are not part of the sample) and use validated tracks
-only. Not-assessable tracks (low image quality, different taxa in the crops or along the track) are
-excluded from the accuracies unless
-'include_not_assessable' is set. 'include_uncertain=False' drops 'inc.' determinations from
-their deepest determined rank. Accuracy and precision come with Wilson 95 % intervals, kappa with
-its large-sample interval. A stratified sample (sampling fractions differ between strata) adds
-stratum-weighted estimates for the tracks of the sampled strata (the run's tracks after the session's
-track selection, without strata below the minimum size): every validated track stands for
-N_h / n_h tracks of its stratum, and only strata with a validated track count.
+only. Not-assessable tracks (low image quality, different taxa in the crops or along the track) are excluded
+from accuracy and precision unless 'include_not_assessable' is set. 'include_uncertain=False' drops 'inc.'
+determinations from their deepest determined rank. Accuracy and precision come with Wilson 95 % intervals,
+kappa with its large-sample interval. A stratified sample (sampling fractions differ between strata) adds
+stratum-weighted estimates for the tracks of the sampled strata (the run's tracks after the session's track
+selection, without strata below the minimum size): every validated track stands for N_h / n_h tracks of its
+stratum, and only strata with a validated track count.
 
 Functions:
     column_description(): Meaning of a column of a statistics table.
@@ -130,7 +129,7 @@ STATS_COLUMN_DESCRIPTIONS = {
                      "precision rests on fewer independent observations than its interval assumes",
     "n_indet_at_rank": "Tracks the validator determined only down to a higher rank",
     "n_false_positive": "Tracks the validator marked as not an arthropod (false positive)",
-    "n_no_taxon": "Tracks without any determination (verdict indeterminate or not_assessable)",
+    "n_no_taxon": "Tracks without any determination (verdict: not determinable or not assessable)",
     "n_not_assessable": "Tracks with low image quality or different taxa (in the crops or along the track); in the "
                         "other counts only if the export settings include them",
     "n_human": "Tracks the validator determined as this taxon (recall denominator)",

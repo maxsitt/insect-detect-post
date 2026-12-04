@@ -199,8 +199,8 @@ def classify_imgs_bioclip(
 
         if not any(combined_mask):
             raise ValueError(
-                f"No species match taxa='{taxa_label}' and {region_label} -- "
-                "combined filter would exclude all predictions."
+                f"No species match taxa='{taxa_label}' and {region_label}: "
+                "the combined filter would exclude all predictions."
             )
 
         classifier.apply_filter(combined_mask)
