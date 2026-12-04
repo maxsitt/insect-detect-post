@@ -1491,7 +1491,6 @@ class SetupPage(QWidget):
             sampling_params["min_per_stratum"].set_value(int(sampling.min_per_stratum))
         sampling_params["seed"].set_value(int(sampling.seed))
         self.blind_param.set_value(bool(info["blind"]))
-        self.validator_param.set_value(str(info["validator"]))
         self._updating = False
         self._refresh_filter_lists()  # recount for the session's taxa
         self._update_start_state()
