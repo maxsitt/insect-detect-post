@@ -154,6 +154,18 @@ class ValidationRun:
         return matches[0] if len(matches) == 1 else None
 
     @staticmethod
+    def can_validate(root: Path) -> bool:
+        """Return True if a directory contains a single run with BioCLIP results."""
+        final_path = ValidationRun.find_final_csv(root)
+        if final_path is None:
+            return False
+        try:
+            columns = pl.scan_csv(final_path).collect_schema().names()
+        except (OSError, pl.exceptions.PolarsError):
+            return False
+        return bool(_active_ranks(columns))
+
+    @staticmethod
     def run_root_from_final_csv(final_path: Path) -> Path:
         """Return the run root of a final CSV: the parent of its 'metadata' directory, else its directory."""
         parent = Path(final_path).parent
@@ -201,7 +213,7 @@ class ValidationRun:
         config = cls._read_config_snapshot(root)
 
         tracks = _drop_keyless_rows(pl.read_csv(final_path, schema_overrides=_KEY_SCHEMA), final_path.name)
-        active_ranks = [r for r in VALIDATION_RANKS if f"bioclip_{r}" in tracks.columns]
+        active_ranks = _active_ranks(tracks.columns)
         if not active_ranks:
             raise ValidationRunError(
                 "This run has no BioCLIP taxonomy columns (bioclip_<rank>). Validation currently supports "
@@ -679,6 +691,11 @@ def index_full_frames(root: Path, should_stop: Callable[[], bool] | None = None)
                 frames.setdefault(path.stem, path)
     logger.info("Indexed %d full frames below '%s'", len(frames), root)
     return frames
+
+
+def _active_ranks(columns: Collection[str]) -> list[str]:
+    """Return the ranks of VALIDATION_RANKS present as 'bioclip_<rank>' columns (none for Ultralytics runs)."""
+    return [r for r in VALIDATION_RANKS if f"bioclip_{r}" in columns]
 
 
 def _drop_keyless_rows(frame: pl.DataFrame, source_name: str) -> pl.DataFrame:

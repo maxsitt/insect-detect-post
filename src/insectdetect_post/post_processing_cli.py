@@ -465,7 +465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         run_dir = _run_pipeline(runner, display, cancellation)
         print(run_dir, flush=True)  # stdout, e.g. for scripts
-        if ValidationRun.find_final_csv(run_dir) is not None:
+        if ValidationRun.can_validate(run_dir):
             logger.info("Validate the results in the validation GUI with 'uv run --no-sync validate'")
         return EXIT_OK
 

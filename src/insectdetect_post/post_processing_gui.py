@@ -1748,8 +1748,8 @@ class MainWindow(QMainWindow):
         self.progress_label.setText("Ready")
         logger.info("Pipeline stopped")
 
-        # Offer validation of a successfully finished run with classification results
-        if run_root is not None and ValidationRun.find_final_csv(run_root) is not None:
+        # Offer validation of a successfully finished run with BioCLIP results
+        if run_root is not None and ValidationRun.can_validate(run_root):
             self._last_run_root = run_root
             reply = QMessageBox.question(
                 self, "Run Finished",
