@@ -388,14 +388,14 @@ _FREE_TEXT_TOOLTIP = "Not in the taxa list (typed as free text)"
 # Track list: labels and tooltips of the filters (TrackListModel.FILTERS)
 _FILTER_LABELS = {
     "all": "All", "todo": "To do", "done": "Validated",
-    "agree": "Agree", "indeterminate": "Partial (indet.)", "corrected": "Corrected", "uncertain": "Uncertain (inc.)",
-    "false_positive": "Not an arthropod",
+    "agree": "Agree", "partial": "Partial", "corrected": "Corrected", "uncertain": "Uncertain (inc.)",
+    "indeterminate": "Not determinable", "false_positive": "Not an arthropod",
     "linked": "Same individual", "link_candidates": "Link candidates",
     "multiple": "Multiple individuals", "low_quality": "Low image quality",
     "tagged": "Tagged", "notes": "With notes", "prefilled": "Pre-filled", "added": "Added with individual",
 }
 _FILTER_TOOLTIPS = {
-    "indeterminate": "Partial, not determinable or not assessable tracks",
+    "indeterminate": "Not determinable or not assessable tracks",
     "uncertain": "Tracks whose determination is marked as uncertain (inc.), whatever their verdict",
     "linked": "Tracks linked to another track as the same individual",
     "link_candidates": (f"Tracks that could be linked to another track (up to "

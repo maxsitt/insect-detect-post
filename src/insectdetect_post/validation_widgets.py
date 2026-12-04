@@ -1000,8 +1000,8 @@ class TrackListModel(QAbstractListModel):
 
     KeyRole = Qt.ItemDataRole.UserRole + 1
     IndividualRole = Qt.ItemDataRole.UserRole + 2  # the track belongs to the shown track's individual
-    FILTERS = ("all", "todo", "done", "agree", "indeterminate", "corrected", "uncertain", "false_positive", "linked",
-               "link_candidates", "multiple", "low_quality", "tagged", "notes", "prefilled", "added")
+    FILTERS = ("all", "todo", "done", "agree", "partial", "corrected", "uncertain", "indeterminate", "false_positive",
+               "linked", "link_candidates", "multiple", "low_quality", "tagged", "notes", "prefilled", "added")
     # Sort mode -> row field, highest first; ties see _tie_break()
     NUMERIC_SORTS: ClassVar[dict[str, str]] = {"prob": "prob", "det_conf": "det_conf", "duration": "duration"}
     SORTS = ("chrono", "setting", "taxonomy", *NUMERIC_SORTS, "queue")  # order of the sort drop-down
@@ -1087,9 +1087,9 @@ class TrackListModel(QAbstractListModel):
             return False
         if mode == "done" and status.verdict is None:
             return False
-        if mode in ("agree", "corrected", "false_positive") and status.verdict != mode:
+        if mode in ("agree", "partial", "corrected", "false_positive") and status.verdict != mode:
             return False
-        if mode == "indeterminate" and status.verdict not in ("indeterminate", "partial", "not_assessable"):
+        if mode == "indeterminate" and status.verdict not in ("indeterminate", "not_assessable"):
             return False
         if mode == "uncertain" and not status.uncertain:
             return False
