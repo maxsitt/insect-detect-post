@@ -1331,7 +1331,6 @@ class MainWindow(QMainWindow):
         self._inspection_active: bool = False
         self._validation_window: ValidationWindow | None = None
         self._last_run_root: Path | None = None
-        self._pipeline_failed: bool = False
         self._split_initialized: bool = False
 
         # Connect root logger to LogCache
@@ -1598,8 +1597,6 @@ class MainWindow(QMainWindow):
             return
 
         logger.info("Initializing pipeline...")
-        self.progress_label.setText("Initializing pipeline...")
-        self.progress_bar.setValue(0)
 
         if self._is_pipeline_running:
             logger.warning("Pipeline already running!")
@@ -1689,6 +1686,8 @@ class MainWindow(QMainWindow):
         self.config_widget.lock_ui()
 
         # Start pipeline
+        self.progress_label.setText("Initializing pipeline...")
+        self.progress_bar.setValue(0)
         self._pipeline_thread.start()
         logger.info("Starting pipeline...")
 
@@ -1706,23 +1705,31 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_pipeline_error(self, error_msg: str) -> None:
-        """Handle pipeline errors."""
-        self._pipeline_failed = True
-        if error_msg != "Pipeline cancelled":
+        """Handle a cancelled or failed run."""
+        cancelled = error_msg == "Pipeline cancelled"
+        if not cancelled:
             logger.error(error_msg)
             QMessageBox.critical(self, "Pipeline Error", error_msg)
 
         # Always trigger cleanup
-        self._on_pipeline_finish()
+        self._finish_pipeline("Run cancelled" if cancelled else "Run failed (see log)", succeeded=False)
 
     @Slot()
     def _on_pipeline_finish(self) -> None:
-        """Handle pipeline completion with comprehensive cleanup."""
+        """Handle a finished run."""
+        self._finish_pipeline("Run finished", succeeded=True)
+
+    def _finish_pipeline(self, status: str, succeeded: bool) -> None:
+        """Clean up after a run and show how it ended.
+
+        Args:
+            status: Text of the status line, e.g. 'Run finished'.
+            succeeded: Whether the run finished, so its results can be offered for validation.
+        """
         logger.info("Cleaning up pipeline...")
 
         # Remember the run directory before the worker is deleted (None if the run failed or was cancelled)
-        run_root = self._pipeline_worker.output_root if self._pipeline_worker and not self._pipeline_failed else None
-        self._pipeline_failed = False
+        run_root = self._pipeline_worker.output_root if self._pipeline_worker and succeeded else None
 
         # Clean up thread
         if self._pipeline_thread:
@@ -1751,7 +1758,7 @@ class MainWindow(QMainWindow):
         self._sync_update_btn()
         self.config_widget.unlock_ui()
         self.progress_bar.setValue(0)
-        self.progress_label.setText("Ready")
+        self.progress_label.setText(status)
         logger.info("Pipeline stopped")
 
         # Offer validation of a successfully finished run with BioCLIP results
