@@ -45,8 +45,8 @@ class UpdateChecker(QObject):
 
 
 class UpdateInstaller(QObject):
-    """Applies an available update and reports the result."""
-    finished = Signal()
+    """Applies an available update and reports the result (an UpdateResult, see apply_update())."""
+    finished = Signal(object)
     error = Signal(str)
 
     def __init__(self, info: UpdateInfo) -> None:
@@ -58,8 +58,7 @@ class UpdateInstaller(QObject):
     def run(self) -> None:
         """Apply the update, leaving the packages untouched while they are in use."""
         try:
-            apply_update(self._info, sync=False)
-            self.finished.emit()
+            self.finished.emit(apply_update(self._info, sync=False))
         except (UpdateError, OSError) as e:
             self.error.emit(str(e))
         except Exception as e:

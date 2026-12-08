@@ -7,7 +7,8 @@ AI use:   Developed with AI coding assistance, reviewed by the author
 Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 Hidden until a background check finds an update. If an update is available and the button is clicked,
-the incoming commits are shown, installed if confirmed, and a restart is offered afterwards.
+the incoming commits are shown and installed if confirmed. Afterwards, a restart is offered, or the
+steps still needed to complete the update are shown.
 
 Classes:
     UpdateButton: Button that checks for, shows and installs an available update.
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from insectdetect_post.constants import BASE_PATH, COLOR_BTN_UPDATE
 from insectdetect_post.styled_button import StyledButton
-from insectdetect_post.update import UpdateInfo, sync_command
+from insectdetect_post.update import UpdateInfo, UpdateResult, log_result, sync_command
 from insectdetect_post.update_worker import UpdateChecker, UpdateInstaller
 
 # Create module-level logger
@@ -192,26 +193,28 @@ class UpdateButton(StyledButton):
         self._sync_state()
         self.install_started.emit()
 
-    @Slot()
-    def _on_install_finish(self) -> None:
-        """Prompt for a restart after the update was installed."""
+    @Slot(object)
+    def _on_install_finish(self, result: UpdateResult) -> None:
+        """Report the installed update with the steps left to complete it, else offer a restart."""
         self._cleanup_thread()
         self._set_available(False)
-        self.install_finished.emit("Update installed")
-        logger.info("Update complete!")
+        self.install_finished.emit("Update installed" if result.complete else "Update installed, not complete yet")
+        log_result(result)
 
         info, self._info = self._info, None
         version = f" to version {info.version_remote}" if info and info.version_remote else ""
 
         msg = QMessageBox(self.window())
-        msg.setIcon(QMessageBox.Icon.Information)
+        msg.setIcon(QMessageBox.Icon.Information if result.complete else QMessageBox.Icon.Warning)
         msg.setWindowTitle("Update Installed")
         msg.setText(f"Insect Detect Post was updated{version}.")
+        local_changes_step = result.local_changes_step()
 
-        if info and info.needs_sync:
+        if result.sync_pending:
             command = sync_command()
             msg.setInformativeText(
-                "This update changed the dependencies. Close the application and run the "
+                (f"{local_changes_step}\n\n" if local_changes_step else "")
+                + "This update changed the dependencies. Close the application and run the "
                 f"following command to finish the update:\n\n{command}"
             )
             copy_btn = msg.addButton("Copy Command", QMessageBox.ButtonRole.ActionRole)
@@ -220,6 +223,11 @@ class UpdateButton(StyledButton):
             if msg.clickedButton() is copy_btn:
                 QApplication.clipboard().setText(command)
                 logger.info("Copied '%s' to the clipboard", command)
+        elif local_changes_step:
+            # No restart offer: the local changes need attention first (files with conflict markers would not run)
+            msg.setInformativeText(f"{local_changes_step}\n\nThen restart the application to use the new version.")
+            msg.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+            msg.exec()
         else:
             msg.setInformativeText("Restart the application to use the new version.")
             restart_btn = msg.addButton("Restart Now", QMessageBox.ButtonRole.AcceptRole)

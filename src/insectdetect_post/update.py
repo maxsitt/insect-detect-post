@@ -12,12 +12,14 @@ tracked by git and are therefore never modified or removed by an update.
 
 Classes:
     UpdateInfo: Available update with its incoming commits, file changes and version bump.
+    UpdateResult: Outcome of an applied update: the steps still needed to complete it, if any.
 
 Functions:
     check_for_updates(): Fetch latest changes from GitHub and return the available update, if any.
     apply_update():      Fast-forward to the latest version and sync the dependencies.
     sync_command():      Return the command that syncs the packages, keeping the installed extra.
     run_update():        Show the available update, ask for confirmation and apply it.
+    log_result():        Log that the update is complete, or the steps still needed to complete it.
     main():              Entry point for updating from the command line.
 """
 
@@ -69,6 +71,37 @@ class UpdateInfo:
     def needs_sync(self) -> bool:
         """Check if the update changes dependency files and requires a package sync."""
         return any(path in SYNC_TRIGGER_FILES for _, path in self.changes)
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    """Outcome of an applied update: the steps still needed to complete it, if any."""
+    stash_kept: bool  # the local changes could not be restored automatically and are kept in the stash
+    conflicted_files: tuple[str, ...]  # files with conflict markers between the update and the local changes
+    sync_pending: bool  # the dependency files changed and the packages are not synced yet
+
+    @property
+    def complete(self) -> bool:
+        """Whether nothing is left to do to finish the update."""
+        return not self.stash_kept and not self.sync_pending
+
+    def local_changes_step(self) -> str | None:
+        """Return how to finish restoring the local changes kept in the stash, None if they were restored."""
+        if self.conflicted_files:
+            return (f"Your local changes conflict with the update in: {', '.join(self.conflicted_files)}. "
+                    "Resolve the conflicts in these files, then run 'git reset' and 'git stash drop' "
+                    "(the stash keeps a copy of your changes until then).")
+        if self.stash_kept:
+            return ("Your local changes could not be restored automatically and are kept in the stash: "
+                    "run 'git stash pop' to restore them.")
+        return None
+
+    def pending_steps(self) -> list[str]:
+        """Return the steps still needed to complete the update, as instructions."""
+        steps = [step] if (step := self.local_changes_step()) else []
+        if self.sync_pending:
+            steps.append(f"The dependencies changed: run '{sync_command()}' with the application closed.")
+        return steps
 
 
 def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -186,8 +219,12 @@ def _detect_install_extra() -> str | None:
     return next((extra for extra, suffix in extras.items() if suffix == "+cpu"), None)
 
 
-def _sync_dependencies() -> None:
-    """Re-sync the Python packages, preserving the installed extra."""
+def _sync_dependencies() -> bool:
+    """Re-sync the Python packages, preserving the installed extra.
+
+    Returns:
+        True if the packages were synced, False if this has to be done manually.
+    """
     logger.info("Dependency files changed. Syncing packages...")
 
     # Never sync without an extra, as this would uninstall PyTorch and the ONNX runtime
@@ -195,7 +232,7 @@ def _sync_dependencies() -> None:
     if extra is None:
         logger.warning("Could not detect the installed extra (cpu/cuda126/cuda132). Run '%s' manually "
                        "to finish the update.", sync_command())
-        return
+        return False
 
     args = ["uv", "sync", "--extra", extra]
     result = subprocess.run(args, cwd=BASE_PATH, capture_output=True,
@@ -205,8 +242,9 @@ def _sync_dependencies() -> None:
             "Failed to sync dependencies automatically:\n%s\nRun '%s' manually.",
             result.stderr.strip(), " ".join(args)
         )
-    else:
-        logger.info("Dependencies synced (extra: %s).", extra)
+        return False
+    logger.info("Dependencies synced (extra: %s).", extra)
+    return True
 
 
 def _merge_error(git_error: str) -> UpdateError:
@@ -254,15 +292,22 @@ def check_for_updates() -> UpdateInfo | None:
     )
 
 
-def apply_update(info: UpdateInfo, sync: bool = True) -> None:
+def apply_update(info: UpdateInfo, sync: bool = True) -> UpdateResult:
     """Fast-forward to the latest version and sync the dependencies.
+
+    Local changes to tracked files are stashed before and restored after the fast-forward. If
+    restoring them conflicts with the update, the files keep git's conflict markers and the stash
+    keeps the changes, as with a manual 'git stash pop' (see UpdateResult.pending_steps()).
 
     Args:
         info: Available update, as returned by check_for_updates().
         sync: Re-sync the Python packages if the update changed the dependency files.
 
     Raises:
-        UpdateError: If the update could not be applied or local changes were left stashed.
+        UpdateError: If the update could not be applied (the installation is left unchanged).
+
+    Returns:
+        The steps still needed to complete the applied update, if any.
     """
     local_changes = _local_changes()
     if local_changes:
@@ -278,15 +323,18 @@ def apply_update(info: UpdateInfo, sync: bool = True) -> None:
             _git("stash", "pop", check=False)
         raise _merge_error(merge_result.stderr.strip())
 
-    if local_changes and _git("stash", "pop", check=False).returncode != 0:
-        raise UpdateError(
-            "Update applied, but your local changes could not be restored automatically.\n"
-            "They are still safely kept in the stash -- run 'git stash list' and "
-            "'git stash pop' to resolve the conflict manually."
-        )
+    stash_kept = bool(local_changes) and _git("stash", "pop", check=False).returncode != 0
+    conflicted: tuple[str, ...] = ()
+    if stash_kept:
+        conflicted = tuple(path for path in _git("diff", "--name-only", "--diff-filter=U",
+                                                 check=False).stdout.splitlines() if path)
+        logger.warning("Your local changes could not be restored automatically and are kept in the stash.")
 
-    if sync and info.needs_sync:
-        _sync_dependencies()
+    sync_pending = info.needs_sync
+    # A dependency file with conflict markers cannot be synced
+    if sync and sync_pending and not any(path in SYNC_TRIGGER_FILES for path in conflicted):
+        sync_pending = not _sync_dependencies()
+    return UpdateResult(stash_kept=stash_kept, conflicted_files=conflicted, sync_pending=sync_pending)
 
 
 def sync_command() -> str:
@@ -302,7 +350,7 @@ def run_update(confirm: Callable[[str], bool] = _confirm) -> None:
         confirm: Callable used to ask for confirmation before the update is applied.
 
     Raises:
-        UpdateError: If a step fails in a way that needs manual intervention.
+        UpdateError: If the update could not be checked for or applied.
     """
     logger.info("Checking for updates on GitHub...")
     info = check_for_updates()
@@ -329,8 +377,17 @@ def run_update(confirm: Callable[[str], bool] = _confirm) -> None:
         logger.info("Update cancelled.")
         return
 
-    apply_update(info)
-    logger.info("Update complete!")
+    log_result(apply_update(info))
+
+
+def log_result(result: UpdateResult) -> None:
+    """Log that the update is complete, or the steps still needed to complete it."""
+    if result.complete:
+        logger.info("Update complete!")
+        return
+    logger.warning("Update installed, but not complete yet:")
+    for step in result.pending_steps():
+        logger.warning("  - %s", step)
 
 
 def main() -> None:
