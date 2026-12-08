@@ -11,11 +11,12 @@ sampled_tracks(): tracks added with their individual are not part of the sample)
 only. 'include' sets what else counts in accuracy and precision: uncertain ('inc.') determinations
 (INCLUDE_UNCERTAIN, included by default; left out, they drop only their deepest determined rank) and tracks
 flagged as low image quality (INCLUDE_LOW_QUALITY) or as showing different taxa in the crops or along the
-track (INCLUDE_DIFFERENT_TAXA); a track with both flags counts only if both are included. Accuracy and
-precision come with Wilson 95 % intervals, kappa with its large-sample interval. A stratified sample
-(sampling fractions differ between strata) adds stratum-weighted estimates for the tracks of the sampled
-strata (the run's tracks after the session's track selection, without strata below the minimum size): every
-validated track stands for N_h / n_h tracks of its stratum, and only strata with a validated track count.
+track (INCLUDE_DIFFERENT_TAXA); a track with both flags counts only if both are included, a track marked
+as not an arthropod always counts (it has no determination). Accuracy and precision come with Wilson 95 %
+intervals, kappa with its large-sample interval. A stratified sample (sampling fractions differ between
+strata) adds stratum-weighted estimates for the tracks of the sampled strata (the run's tracks after the
+session's track selection, without strata below the minimum size): every validated track stands for
+N_h / n_h tracks of its stratum, and only strata with a validated track count.
 
 Functions:
     column_description(): Meaning of a column of a statistics table.
@@ -26,8 +27,9 @@ Functions:
     is_stratified(): Whether the sampling fractions differ between strata.
     validated_in_queue_order(): Whether the validated tracks are the first ones of the queue.
     n_low_quality(), n_different_taxa_in_crops(), n_different_taxa_in_track(): Counts of the flagged tracks
-        that 'include' can leave out.
+        (n_excludable(): those 'include' can leave out).
     n_uncertain(): Count of the uncertain (inc.) determinations.
+    n_excludable(): Count of the tracks an 'include' option leaves out when it is not selected.
     n_by_other_validators(): Validated tracks determined by another validator (pre-filled).
     n_individuals(): Distinct individuals among validated tracks.
     progress_by_stratum(): Validated vs. sampled tracks per stratum.
@@ -142,7 +144,7 @@ STATS_COLUMN_DESCRIPTIONS = {
     "n_no_taxon": "Tracks without any determination (verdict: not determinable, or not assessable if the 'Include' "
                   "selection includes all its flags)",
     "n_low_quality": "Tracks flagged as low image quality; in the other counts only if the 'Include' selection "
-                     "includes all their flags",
+                     "includes all their flags (tracks marked as not an arthropod always)",
     "n_different_taxa": "Tracks flagged as showing different taxa (in the crops or along the track); in the other "
                         "counts only if the 'Include' selection includes all their flags",
     "n_human": "Tracks the validator determined as this taxon (recall denominator)",
@@ -191,7 +193,8 @@ STATS_TABLE_DESCRIPTIONS = {
                                "n_tracks": "Validated tracks of the individual (also tracks added with it)"},
     "effort_by_taxon": {"n_validated": "Validated tracks with this model prediction and a recorded validation time"},
     "per_taxon": {"n_validated": "Validated tracks with this model prediction (tracks with low image quality or "
-                                 "different taxa only if the 'Include' selection includes all their flags)"},
+                                 "different taxa only if the 'Include' selection includes all their flags, tracks "
+                                 "marked as not an arthropod always)"},
     "confusion_pairs": {"n_tracks": "Comparable tracks with this pair of predicted and determined taxon"},
     "other_sessions": {"n_agree": "Shared tracks both sessions determined the same way"},
 }
@@ -304,6 +307,18 @@ def n_different_taxa_in_track(frame: pl.DataFrame) -> int:
 def n_uncertain(frame: pl.DataFrame) -> int:
     """Return the number of validated tracks with an uncertain (inc.) determination."""
     return frame.filter(pl.col("validated") & _has_qualifier(ID_QUALIFIER_INC)).height
+
+
+def n_excludable(frame: pl.DataFrame, option: str) -> int:
+    """Return the number of validated tracks that leaving 'option' (INCLUDE_OPTIONS) out of 'include' leaves out.
+
+    Uncertain determinations are left out at their deepest determined rank only; flagged tracks marked as not an
+    arthropod always count.
+    """
+    if option == INCLUDE_UNCERTAIN:
+        return n_uncertain(frame)
+    others = [o for o in INCLUDE_OPTIONS if o != option]
+    return frame.filter(pl.col("validated") & _excluded_expr(others)).height
 
 
 def n_individuals(frame: pl.DataFrame) -> int:
@@ -940,7 +955,8 @@ def _excluded_expr(include: Collection[str]) -> pl.Expr:
         excluded = excluded | _low_quality_expr()
     if INCLUDE_DIFFERENT_TAXA not in include:
         excluded = excluded | _different_taxa_expr()
-    return excluded
+    # A track marked as not an arthropod has no determination the flags could make unreliable
+    return excluded & (pl.col("verdict").fill_null("") != "false_positive")
 
 
 def _has_qualifier(which: str) -> pl.Expr:

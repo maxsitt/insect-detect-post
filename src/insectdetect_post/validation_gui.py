@@ -257,6 +257,7 @@ from insectdetect_post.validation_stats import (
     n_by_other_validators,
     n_different_taxa_in_crops,
     n_different_taxa_in_track,
+    n_excludable,
     n_individuals,
     n_low_quality,
     n_uncertain,
@@ -6277,10 +6278,9 @@ class StatsDialog(QDialog):
             + (f" · {n_added} {'track' if n_added == 1 else 'tracks'} added with {'its' if n_added == 1 else 'their'} "
                "individual left out (filter <i>Added with individual</i>)"
                if (n_added := int(self.session.meta["n_added_linked"])) else "")
-            + f" · {n_inc} uncertain (inc.){self._excluded_mark(INCLUDE_UNCERTAIN, n_inc)}"
-            f" · different taxa: {in_crops} in crops, {in_track} in track"
-            f"{self._excluded_mark(INCLUDE_DIFFERENT_TAXA, in_crops + in_track)}"
-            f" · {low} low image quality{self._excluded_mark(INCLUDE_LOW_QUALITY, low)}"
+            + f" · {n_inc} uncertain (inc.){self._excluded_mark(INCLUDE_UNCERTAIN)}"
+            f" · different taxa: {in_crops} in crops, {in_track} in track{self._excluded_mark(INCLUDE_DIFFERENT_TAXA)}"
+            f" · {low} low image quality{self._excluded_mark(INCLUDE_LOW_QUALITY)}"
             f" · {self._population_text()}"
             f" · model rank <b>{self.model_rank}</b>"
             + (" · <b>blind</b> session" if self.session.blind else "")
@@ -6327,9 +6327,10 @@ class StatsDialog(QDialog):
             self._fill_validators()
         self._render_overview_charts(agreement)
 
-    def _excluded_mark(self, option: str, count: int) -> str:
+    def _excluded_mark(self, option: str) -> str:
         """Return the header mark of tracks the 'Include' selection leaves out of accuracy and precision."""
-        return " (excluded)" if count and option not in self.include_param.value() else ""
+        excluded = option not in self.include_param.value() and n_excludable(self.frame, option)
+        return " (excluded)" if excluded else ""
 
     def _population_text(self) -> str:
         """Return the population the weighted results refer to (the sampled strata of the selection)."""
