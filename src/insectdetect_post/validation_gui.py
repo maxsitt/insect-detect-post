@@ -5496,7 +5496,7 @@ class ValidationPage(QWidget):
             return
         keys = self._selected_keys()
         targets = keys if len(keys) > 1 and self._current in keys else [self._current]
-        if len(targets) > 1 and not self._confirm_batch(len(targets), "reset"):
+        if len(targets) > 1 and not self._confirm_batch(len(targets), "'Reset'"):
             return
         changed = 0
         relinked: dict[TrackKey, list[str]] = {}
@@ -5564,21 +5564,55 @@ class ValidationPage(QWidget):
             return []
         return [k for k in keys if k != self._current]
 
-    def _confirm_batch(self, n: int, what: str, others: bool = False) -> bool:
-        """Return whether 'what' may be applied to 'n' tracks (asks for large batches).
+    def _confirm_batch(self, n: int, what: str, others: bool = False, remove: bool = False) -> bool:
+        """Return whether 'what' may be applied to (or removed from) 'n' tracks (asks for large batches).
 
         Args:
             n: Tracks to change.
-            what: Name of the action.
+            what: What is applied, e.g. "'Not an arthropod'" or "the tag 'pollen'".
             others: The shown track already has it, 'n' counts the other selected tracks.
+            remove: 'what' is switched off or withdrawn, not applied.
         """
         if n + others <= _BATCH_CONFIRM_THRESHOLD:
             return True
-        question = (f"Also apply '{what}' to the other {n} selected tracks?" if others
-                    else f"Apply '{what}' to all {n} selected tracks?")
+        if remove:
+            question = (f"Also remove {what} from the other {n} selected tracks?" if others
+                        else f"Remove {what} from all {n} selected tracks?")
+        else:
+            question = (f"Also apply {what} to the other {n} selected tracks?" if others
+                        else f"Apply {what} to all {n} selected tracks?")
         reply = QMessageBox.question(self, "Batch action", question,
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         return reply == QMessageBox.StandardButton.Yes
+
+    def _batch_action_text(self, action: str, payload: Any) -> tuple[str, bool]:
+        """Return how a one-click batch action is named in its confirmation and whether it removes something.
+
+        Args:
+            action: Action of the verdict form (see VerdictPanel.batch_verdict()).
+            payload: Its payload: the rank, the lineage, or a dict with 'checked' and the details.
+
+        Returns:
+            '(what, remove)', e.g. ("'Not an arthropod'", False) or ("the tag 'pollen'", True).
+        """
+        if action == "agree_down_to":
+            model_rank = self.session.model_rank if self.session is not None else None
+            return ("'Agree'" if payload == model_rank else f"'Agree down to {payload}'"), False
+        if action == "apply_lineage":
+            deepest = payload.get(MORPHOSPECIES_KEY) or next(
+                (payload[r] for r in reversed(VALIDATION_RANKS) if payload.get(r) and payload[r] != INDET_LABEL), None)
+            return (f"the taxon '{deepest}'" if deepest else "the taxon"), False
+        if action == "tag":
+            what = f"the tag '{payload['tag']}'"
+        elif action == "low_quality":
+            reason = _IMAGE_QUALITY_REASON_LABELS.get(payload["reason"], payload["reason"])
+            what = f"'Low image quality ({reason})'" if payload["checked"] and reason else "'Low image quality'"
+        elif action == "multiple_individuals":
+            kind = MULTIPLE_INDIVIDUALS_LABELS.get(payload["kind"]) if payload["checked"] else None
+            what = f"'Multiple individuals ({kind})'" if kind else "'Multiple individuals'"
+        else:
+            what = {"false_positive": "'Not an arthropod'", "indet": "'Not determinable'"}.get(action, f"'{action}'")
+        return what, not payload["checked"]
 
     def _on_batch_action(self, action: str, payload: Any) -> None:
         """Apply a one-click action of the verdict form to the other selected tracks."""
@@ -5589,8 +5623,8 @@ class ValidationPage(QWidget):
         if action == "same_individual":
             self._batch_link([*targets, self._current], bool(payload["checked"]))  # type: ignore[list-item]
             return
-        what = "recent determination" if action == "apply_lineage" else action.replace("_", " ")
-        if not self._confirm_batch(len(targets), what, others=True):
+        what, remove = self._batch_action_text(action, payload)
+        if not self._confirm_batch(len(targets), what, others=True, remove=remove):
             return
         changed = 1  # the shown track
         for key in targets:
@@ -5664,7 +5698,7 @@ class ValidationPage(QWidget):
         if self.session is None or self.run is None:
             return
         pairs = self._confirm_batch_link(keys) if link else []
-        if pairs is None or (not link and not self._confirm_batch(len(keys), "same individual")):
+        if pairs is None or (not link and not self._confirm_batch(len(keys), "'Same individual'", remove=True)):
             self._sync_batch()  # the button shows the selection's state again
             return
         session = self.session
@@ -5703,7 +5737,7 @@ class ValidationPage(QWidget):
         pairs = self._batch_link_pairs(keys)
         outside = [(later, earlier) for later, earlier in pairs if not run.is_link_candidate(earlier, later)]
         if not outside:
-            return pairs if self._confirm_batch(len(keys), "same individual") else None
+            return pairs if self._confirm_batch(len(keys), "'Same individual'") else None
         lines = []
         for later, earlier in outside[:_BATCH_LINK_LISTED]:
             gap = run.link_gap(earlier, later)
@@ -5843,7 +5877,7 @@ class ValidationPage(QWidget):
             QMessageBox.information(self, "Copy determination",
                                     "Determine the shown track first, then copy it to the selection.")
             return
-        if not self._confirm_batch(len(targets), "copy determination"):
+        if not self._confirm_batch(len(targets), "'Copy determination'"):
             return
         confirmed = not current.validated
         changed, relinked = self._copy_determination(targets)
