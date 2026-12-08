@@ -904,8 +904,8 @@ class ConfigWidget(QWidget):
             try:
                 loaded_config = load_config_yaml(config_path)
             except Exception as e:
-                logger.exception("Failed to load config '%s'", config_name)
-                QMessageBox.critical(self, "Invalid Config", str(e))
+                logger.exception("Configuration '%s' was not loaded", config_name)
+                QMessageBox.critical(self, "Invalid Configuration", f"The configuration was not loaded:\n\n{e}")
                 return
 
         self._config = loaded_config
@@ -1055,12 +1055,13 @@ class ConfigWidget(QWidget):
         return False
 
     def _save_to_file(self, config_path: Path) -> bool:
-        """Save configuration to specified file path."""
+        """Save configuration to specified file path (an invalid configuration is not written)."""
         try:
             validated_config = update_config_yaml(config_path, self.sync_config())
-            logger.info("Configuration saved to '%s'", config_path.name)
-            self._activate_config(config_path.name, loaded_config=validated_config)
-            return True
+        except ValueError as e:
+            logger.exception("Configuration '%s' was not saved", config_path.name)
+            QMessageBox.critical(self, "Invalid Configuration", f"The configuration was not saved:\n\n{e}")
+            return False
         except Exception:
             logger.exception("Failed to save configuration to '%s'", config_path.name)
             QMessageBox.critical(
@@ -1068,6 +1069,9 @@ class ConfigWidget(QWidget):
                 "Failed to save configuration!\n\nCheck the log output for details."
             )
             return False
+        logger.info("Configuration saved to '%s'", config_path.name)
+        self._activate_config(config_path.name, loaded_config=validated_config)
+        return True
 
     def _prompt_for_new_filename(self) -> str | None:
         """Prompt for a valid new config filename, returning None if cancelled."""
@@ -1629,9 +1633,8 @@ class MainWindow(QMainWindow):
         try:
             config = AppConfig.model_validate(config_dict)
         except Exception as e:
-            QMessageBox.critical(self, "Invalid Configuration",
-                                 f"Configuration validation failed:\n\n{e}")
-            logger.exception("Configuration validation failed")
+            logger.exception("Run was not started: invalid configuration")
+            QMessageBox.critical(self, "Invalid Configuration", f"The run was not started:\n\n{e}")
             return
 
         # Validate source and output paths

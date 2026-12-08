@@ -18,7 +18,7 @@ Functions:
     load_config_yaml(): Load a YAML config file, clamp out-of-range values and return a validated AppConfig.
     check_config_changes(): Return True if two configs differ.
     update_config_selector(): Update the config selector file to point to a different config file.
-    update_config_yaml(): Merge updates into the active config file, write back and re-validate.
+    update_config_yaml(): Merge updates into a config file, validate the result and write it.
 """
 
 from __future__ import annotations
@@ -606,9 +606,9 @@ def load_config_selector() -> ConfigSelectorModel:
 def load_config_yaml(config_path: Path, write_back: bool = True, strict: bool = False) -> AppConfig:
     """Load a YAML config file, clamp out-of-range values and return a validated AppConfig.
 
-    Missing keys are filled with Pydantic defaults. Settings of older config versions
-    are moved to their current keys (see _migrate_raw()). Unknown keys are ignored and
-    out-of-range numeric values are clamped to their allowed bounds, with a warning for each.
+    Settings of older config versions are moved to their current keys, unknown keys are
+    ignored and out-of-range values are clamped, each with a warning; missing keys get
+    their defaults.
 
     Args:
         config_path: Path to the config YAML file.
@@ -626,6 +626,38 @@ def load_config_yaml(config_path: Path, write_back: bool = True, strict: bool = 
     with open(config_path, "r", encoding="utf-8") as f:
         raw: dict[str, object] = yaml.safe_load(f) or {}
 
+    config, file_content = _validate_raw(raw, config_path, write_back, strict)
+    if write_back and file_content is not None:
+        with open(config_path, "w", encoding="utf-8") as f:
+            yaml.dump(file_content, f, **_YAML_DUMP_KWARGS)
+
+    return config
+
+
+def _validate_raw(
+    raw: dict[str, object], config_path: Path, write_back: bool, strict: bool = False
+) -> tuple[AppConfig, dict[str, object] | None]:
+    """Migrate, check, clamp and validate the content of a config file.
+
+    Settings of older config versions are moved to their current keys (see _migrate_raw()),
+    unknown keys are ignored and out-of-range numeric values are clamped to their allowed
+    bounds, each with a warning; with strict, unknown keys raise an error instead. Missing
+    keys are filled with Pydantic defaults. The content counts as changed if any of this
+    applied, so the caller can write the validated content back.
+
+    Args:
+        raw: Content of the config file (changed in place by the migration and the clamping).
+        config_path: Path of the config file, for the messages.
+        write_back: Whether the caller writes the result to the file (for the message on unknown keys).
+        strict: If True, unknown keys are an error instead of a warning.
+
+    Raises:
+        ValueError: If the config is invalid, or with strict, if it has unknown keys.
+
+    Returns:
+        '(config, file_content)': the validated AppConfig and the validated content to write back, None if
+        the content is unchanged.
+    """
     moved = _migrate_raw(raw)
     if moved:
         logger.warning(
@@ -658,11 +690,7 @@ def load_config_yaml(config_path: Path, write_back: bool = True, strict: bool = 
         raise ValueError(f"Invalid configuration in '{config_path}':\n{e}") from e
 
     validated_dict = config.model_dump()
-    if write_back and (moved or corrections or raw != validated_dict):
-        with open(config_path, "w", encoding="utf-8") as f:
-            yaml.dump(validated_dict, f, **_YAML_DUMP_KWARGS)
-
-    return config
+    return config, (validated_dict if moved or corrections or raw != validated_dict else None)
 
 
 def check_config_changes(
@@ -707,20 +735,24 @@ def update_config_selector(config_active: str) -> None:
 
 
 def update_config_yaml(config_path: Path, config_updates: dict[str, object]) -> AppConfig:
-    """Merge updates into a config file, write back and re-validate.
+    """Merge updates into a config file, validate the result and write it.
 
     If the file does not exist (e.g. when creating a new config), an empty base
-    dict is used and config_updates is written as-is. Otherwise the current file
-    is read first and config_updates is merged into it recursively via deep_update().
-    The result is written back and immediately re-validated, which fills any missing
-    keys with Pydantic defaults and clamps out-of-range values.
+    dict is used. Otherwise the current file is read first and config_updates is
+    merged into it recursively via deep_update(). The result is checked like a loaded
+    config (older settings moved, unknown keys removed, out-of-range values clamped,
+    missing keys filled with defaults) before anything is written: an invalid result
+    leaves the file unchanged.
 
     Args:
         config_path:    Path to the config YAML file to write (need not exist yet).
         config_updates: Nested dict of changes to apply.
 
+    Raises:
+        ValueError: If the updated config is invalid (the file is not written).
+
     Returns:
-        Re-validated AppConfig reflecting the updated file content.
+        Validated AppConfig reflecting the written file content.
     """
     if config_path.exists():
         with open(config_path, "r", encoding="utf-8") as f:
@@ -729,7 +761,8 @@ def update_config_yaml(config_path: Path, config_updates: dict[str, object]) -> 
     else:
         raw = {}
     deep_update(raw, config_updates)
+    config, file_content = _validate_raw(raw, config_path, write_back=True)
     with open(config_path, "w", encoding="utf-8") as f:
-        yaml.dump(raw, f, **_YAML_DUMP_KWARGS)
+        yaml.dump(raw if file_content is None else file_content, f, **_YAML_DUMP_KWARGS)
 
-    return load_config_yaml(config_path)
+    return config
