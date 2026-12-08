@@ -208,6 +208,7 @@ class ConfigWidget(QWidget):
         self._inspector_thread: QThread | None = None
         self._last_inspected_path: Path | None = None
         self._cuda_available: bool | None = None
+        self._gpu_hint_shown = False
         self._can_process_images: bool = False
         self._can_classify_images: bool = False
         self._can_process_metadata: bool = False
@@ -931,12 +932,14 @@ class ConfigWidget(QWidget):
                 config_device = "cpu"
             elif config_device == "cpu" and self._cuda_available:
                 logger.info("GPU/CUDA is available but config uses 'cpu'")
-                QMessageBox.information(
-                    self, "GPU/CUDA Available",
-                    "CUDA-compatible GPU detected!\n\n"
-                    "Your configuration is currently set to use CPU.\n"
-                    "Enable GPU acceleration to significantly increase classification speed."
-                )
+                if not self._gpu_hint_shown:
+                    self._gpu_hint_shown = True
+                    QMessageBox.information(
+                        self, "GPU/CUDA Available",
+                        "CUDA-compatible GPU detected!\n\n"
+                        "Your configuration is currently set to use CPU.\n"
+                        "Enable GPU acceleration to significantly increase classification speed."
+                    )
 
         self.gpu_checkbox.setChecked(config_device == "cuda")
 
