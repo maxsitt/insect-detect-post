@@ -211,11 +211,11 @@ from insectdetect_post.validation_sampling import (
 )
 from insectdetect_post.validation_session import (
     DIFFERENT_TAXA_IN_TRACK,
+    DIFFERENT_TAXA_TYPES,
     ID_QUALIFIER_AGG,
     ID_QUALIFIER_INC,
     IMAGE_QUALITY_REASONS,
     MORPHOSPECIES_KEY,
-    MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE,
     MULTIPLE_INDIVIDUALS_TYPES,
     VERDICT_TYPES,
     SamplingConfig,
@@ -242,6 +242,10 @@ from insectdetect_post.validation_session import (
     with_tag,
 )
 from insectdetect_post.validation_stats import (
+    INCLUDE_DEFAULT,
+    INCLUDE_DIFFERENT_TAXA,
+    INCLUDE_LOW_QUALITY,
+    INCLUDE_UNCERTAIN,
     agreement_by_rank,
     column_description,
     compare_sessions,
@@ -710,6 +714,16 @@ _CATEGORY_LABELS = {
     "linked": "Linked as the same individual", **MULTIPLE_INDIVIDUALS_LABELS,
     DIFFERENT_TAXA_IN_TRACK: f"{MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK]} (tracking error)",
     "low_quality": "Low image quality",
+}
+
+# Statistics dialog: items of the 'Include' selection (value -> label, tooltip)
+_STATS_INCLUDE_ITEMS = {
+    INCLUDE_UNCERTAIN: ("Uncertain (inc.)", ("Determinations marked as uncertain (inc.). Left out, they drop only "
+                                             "their deepest determined rank, the ranks above still count.")),
+    INCLUDE_LOW_QUALITY: ("Low image quality", "Determinations of tracks flagged as low image quality"),
+    INCLUDE_DIFFERENT_TAXA: ("Different taxa", ("Determinations of tracks flagged as showing different taxa, in the "
+                                                "crops or along the track (multiple individuals of the same taxon "
+                                                "always count)")),
 }
 
 # Statistics dialog: the exported table each table shows (its header tooltips, see column_description())
@@ -4381,7 +4395,7 @@ class ValidationPage(QWidget):
         self.progress_bar.setValue(validated)
         counts: dict[str, int] = {}
         low = linked = 0
-        several_taxa = dict.fromkeys(MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE, 0)
+        several_taxa = dict.fromkeys(DIFFERENT_TAXA_TYPES, 0)
         for key in self.session.validated_keys():
             verdict_type, _, _ = self.session.derived(key)
             counts[verdict_type or ""] = counts.get(verdict_type or "", 0) + 1
@@ -6146,17 +6160,10 @@ class StatsDialog(QDialog):
         self.header_label = QLabel("")
         self.header_label.setWordWrap(True)
         header.addWidget(self.header_label, 1)
-        self.low_quality_cb = QCheckBox("Include not-assessable tracks")
-        self.low_quality_cb.setToolTip("Include tracks flagged as low image quality or as showing different taxa "
-                                       "(in the crops or along the track) in the accuracy and precision statistics")
-        self.low_quality_cb.toggled.connect(lambda _: self._refresh())
-        header.addWidget(self.low_quality_cb)
-        self.uncertain_cb = QCheckBox("Include uncertain (inc.)")
-        self.uncertain_cb.setChecked(True)
-        self.uncertain_cb.setToolTip("Include determinations the validator marked as uncertain (inc.)")
-        self.uncertain_cb.toggled.connect(lambda _: self._refresh())
-        header.addWidget(self.uncertain_cb)
-        header.addWidget(QLabel("Rank:"))
+        # Rank and 'Include' below each other, so the header text keeps the width
+        controls = QGridLayout()
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        controls.addWidget(QLabel("Rank:"), 0, 0, right)
         self.rank_combo = QComboBox()
         for rank in ranks_up_to(self.model_rank):
             self.rank_combo.addItem(_RANK_LABELS[rank], rank)
@@ -6165,7 +6172,27 @@ class StatsDialog(QDialog):
         self.rank_combo.setToolTip("Rank of the probability-bin, per-taxon and confusion tables "
                                    "(and of the exported effort table and confusion matrix)")
         self.rank_combo.currentIndexChanged.connect(lambda _: self._refresh())
-        header.addWidget(self.rank_combo)
+        controls.addWidget(self.rank_combo, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        controls.addWidget(QLabel("Include:"), 1, 0, right)
+        self.include_param = MultiComboParameter[str]("include")
+        self.include_param.set_items([(label, value) for value, (label, _) in _STATS_INCLUDE_ITEMS.items()])
+        combo = self.include_param.combo
+        # Per-item tooltips (qt-parameters has none; set_items() would rebuild the items without them)
+        for row, (_, tooltip) in enumerate(_STATS_INCLUDE_ITEMS.values()):
+            combo.setItemData(row, tooltip, Qt.ItemDataRole.ToolTipRole)
+        self.include_param.set_placeholder("None")
+        combo.set_maximum_display_items(0)  # show every selected entry
+        self.include_param.set_default(INCLUDE_DEFAULT)
+        self.include_param.setToolTip("Determinations counted in accuracy and precision (also in the exported tables). "
+                                      "A track with low image quality and different taxa counts only if both are "
+                                      "included.")
+        # Wide enough to show all items when all are included
+        all_items = ", ".join(label for label, _ in _STATS_INCLUDE_ITEMS.values())
+        combo.setMinimumWidth(combo.fontMetrics().horizontalAdvance(all_items) + 40)
+        self.include_param.value_changed.connect(lambda _: self._refresh())
+        controls.addWidget(self.include_param, 1, 1)
+        controls.setRowStretch(2, 1)  # keep both at the top of a taller header text
+        header.addLayout(controls)
         layout.addLayout(header)
 
         self.tabs = QTabWidget()
@@ -6226,8 +6253,7 @@ class StatsDialog(QDialog):
 
     def _refresh(self) -> None:
         """Recompute every table, the header, the caveats and the charts for the current settings."""
-        include_low = self.low_quality_cb.isChecked()
-        include_inc = self.uncertain_cb.isChecked()
+        include = self.include_param.value()
         rank = self.rank_combo.currentData() or self.model_rank
         frame = self.frame
         validated, total = int(frame["validated"].fill_null(False).sum()), frame.height  # the sample only
@@ -6251,9 +6277,10 @@ class StatsDialog(QDialog):
             + (f" · {n_added} {'track' if n_added == 1 else 'tracks'} added with {'its' if n_added == 1 else 'their'} "
                "individual left out (filter <i>Added with individual</i>)"
                if (n_added := int(self.session.meta["n_added_linked"])) else "")
-            + f" · {n_inc} uncertain (inc.){' (excluded)' if not include_inc and n_inc else ''}"
-            f" · {in_crops} different taxa in crops · {in_track} different taxa in track · {low} low image quality"
-            f"{' (excluded from accuracy and precision)' if not include_low and (low or in_crops or in_track) else ''}"
+            + f" · {n_inc} uncertain (inc.){self._excluded_mark(INCLUDE_UNCERTAIN, n_inc)}"
+            f" · different taxa: {in_crops} in crops, {in_track} in track"
+            f"{self._excluded_mark(INCLUDE_DIFFERENT_TAXA, in_crops + in_track)}"
+            f" · {low} low image quality{self._excluded_mark(INCLUDE_LOW_QUALITY, low)}"
             f" · {self._population_text()}"
             f" · model rank <b>{self.model_rank}</b>"
             + (" · <b>blind</b> session" if self.session.blind else "")
@@ -6262,7 +6289,7 @@ class StatsDialog(QDialog):
                if effort["prefilled_minutes"] else "")
             + (f" (median {median:.0f} s per track)" if median is not None else "")
         )
-        agreement = agreement_by_rank(frame, self.model_rank, include_low, include_inc)
+        agreement = agreement_by_rank(frame, self.model_rank, include)
         self._fill("agreement", agreement)
         self.tables["agreement"].setToolTip(
             "Accuracy: share of tracks where the validator confirmed the model's taxon at that rank"
@@ -6284,22 +6311,25 @@ class StatsDialog(QDialog):
             f"differently (all tracks of the session, also those added with their individual) · "
             f"{MARK_FLAG_MULTIPLE_INDIVIDUALS} different taxa in track: the track may show the other taxon"
         )
-        self._fill("reliability", reliability_by_prob_bin(frame, rank, self.prob_edges, include_low, include_inc))
+        self._fill("reliability", reliability_by_prob_bin(frame, rank, self.prob_edges, include))
         taxa_cols = ["taxon", "n_validated", "n_correct", "n_wrong", "n_individuals", "n_false_positive", "precision",
                      "precision_ci_low", "precision_ci_high"]
         taxa_cols += (["precision_weighted", "precision_weighted_ci_low", "precision_weighted_ci_high"]
                       if self.stratified else ["recall", "f1"])
-        self._fill("taxa", per_taxon_table(frame, rank, include_low, include_inc).select(taxa_cols),
+        self._fill("taxa", per_taxon_table(frame, rank, include).select(taxa_cols),
                    empty_text="No validated tracks yet.")
         n_comparable = agreement.filter(pl.col("rank") == rank)["n_comparable"].sum()
-        self._fill("confusions", confusion_pairs(frame, rank, include_not_assessable=include_low,
-                                                 include_uncertain=include_inc), empty_text=(
+        self._fill("confusions", confusion_pairs(frame, rank, include), empty_text=(
             f"No disagreements: the validator confirmed the model's {rank} on all {n_comparable} comparable tracks."
             if n_comparable else f"No comparable tracks at {rank} rank yet (see 'Accuracy by rank')."
         ))
         if self.other_sessions:
             self._fill_validators()
-        self._render_overview_charts(agreement, include_low, include_inc)
+        self._render_overview_charts(agreement)
+
+    def _excluded_mark(self, option: str, count: int) -> str:
+        """Return the header mark of tracks the 'Include' selection leaves out of accuracy and precision."""
+        return " (excluded)" if count and option not in self.include_param.value() else ""
 
     def _population_text(self) -> str:
         """Return the population the weighted results refer to (the sampled strata of the selection)."""
@@ -6416,7 +6446,7 @@ class StatsDialog(QDialog):
             "a test-retest comparison (their own consistency), not inter-rater agreement."
         )
 
-    def _render_overview_charts(self, agreement: pl.DataFrame, include_low: bool, include_inc: bool) -> None:
+    def _render_overview_charts(self, agreement: pl.DataFrame) -> None:
         """Draw the overview charts of accuracy per rank and verdicts (weighted when stratified)."""
         layout = self._chart_layout
         while layout.count() > 1:  # the notes below the charts row
@@ -6431,10 +6461,7 @@ class StatsDialog(QDialog):
         rank_rows = [r for r in agreement.to_dicts() if r["n_comparable"]]
         if weighted:
             rank_rows = [r for r in rank_rows if r["accuracy_weighted"] is not None]
-        settings = [text for text, active in (("incl. not-assessable", include_low),
-                                              ("excl. uncertain", not include_inc)) if active]
-        accuracy_title = (("Stratum-weighted accuracy per rank" if weighted else "Accuracy per rank (human = model)")
-                          + (f" ({', '.join(settings)})" if settings else ""))
+        accuracy_title = "Stratum-weighted accuracy per rank" if weighted else "Accuracy per rank (human = model)"
         agree_bars = QBarSet("agree")
         agree_bars.setColor(QColor(COLOR_VERDICT["agree"]))
         disagree_bars = QBarSet("disagree")
@@ -6555,9 +6582,8 @@ class StatsDialog(QDialog):
                 "n_population_sampled_strata": sum(meta["strata_population"].values()),
             }
             paths = export_stats(self.frame, out_dir, self.model_rank, self.prob_edges,
-                                 include_not_assessable=self.low_quality_cb.isChecked(),
+                                 include=self.include_param.value(),
                                  taxon_rank=self.rank_combo.currentData(),
-                                 include_uncertain=self.uncertain_cb.isChecked(),
                                  info=info, other_sessions=self.session_comparison,
                                  session_frame=self.session_frame)
         except OSError as e:

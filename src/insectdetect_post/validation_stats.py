@@ -8,13 +8,14 @@ Docs:     https://maxsitt.github.io/insect-detect-docs/
 
 All functions take the session table ('ValidationSession.to_frame()') of the sampled tracks (see
 sampled_tracks(): tracks added with their individual are not part of the sample) and use validated tracks
-only. Not-assessable tracks (low image quality, different taxa in the crops or along the track) are excluded
-from accuracy and precision unless 'include_not_assessable' is set. 'include_uncertain=False' drops 'inc.'
-determinations from their deepest determined rank. Accuracy and precision come with Wilson 95 % intervals,
-kappa with its large-sample interval. A stratified sample (sampling fractions differ between strata) adds
-stratum-weighted estimates for the tracks of the sampled strata (the run's tracks after the session's track
-selection, without strata below the minimum size): every validated track stands for N_h / n_h tracks of its
-stratum, and only strata with a validated track count.
+only. 'include' sets what else counts in accuracy and precision: uncertain ('inc.') determinations
+(INCLUDE_UNCERTAIN, included by default; left out, they drop only their deepest determined rank) and tracks
+flagged as low image quality (INCLUDE_LOW_QUALITY) or as showing different taxa in the crops or along the
+track (INCLUDE_DIFFERENT_TAXA); a track with both flags counts only if both are included. Accuracy and
+precision come with Wilson 95 % intervals, kappa with its large-sample interval. A stratified sample
+(sampling fractions differ between strata) adds stratum-weighted estimates for the tracks of the sampled
+strata (the run's tracks after the session's track selection, without strata below the minimum size): every
+validated track stands for N_h / n_h tracks of its stratum, and only strata with a validated track count.
 
 Functions:
     column_description(): Meaning of a column of a statistics table.
@@ -24,8 +25,8 @@ Functions:
     sampled_tracks(): The session table without the tracks added with their individual.
     is_stratified(): Whether the sampling fractions differ between strata.
     validated_in_queue_order(): Whether the validated tracks are the first ones of the queue.
-    n_low_quality(), n_different_taxa_in_crops(), n_different_taxa_in_track(): Counts of the not-assessable
-        tracks.
+    n_low_quality(), n_different_taxa_in_crops(), n_different_taxa_in_track(): Counts of the flagged tracks
+        that 'include' can leave out.
     n_uncertain(): Count of the uncertain (inc.) determinations.
     n_by_other_validators(): Validated tracks determined by another validator (pre-filled).
     n_individuals(): Distinct individuals among validated tracks.
@@ -52,7 +53,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -65,10 +66,10 @@ from insectdetect_post.validation_sampling import STRATUM_GROUP_COLUMNS, prob_bi
 from insectdetect_post.validation_session import (
     DIFFERENT_TAXA_IN_CROPS,
     DIFFERENT_TAXA_IN_TRACK,
+    DIFFERENT_TAXA_TYPES,
     ID_QUALIFIER_AGG,
     ID_QUALIFIER_INC,
     MORPHOSPECIES_KEY,
-    MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE,
     MULTIPLE_INDIVIDUALS_TYPES,
     VERDICT_TYPES,
     Verdict,
@@ -81,6 +82,13 @@ from insectdetect_post.validation_taxonomy import INDET_LABEL, VALIDATION_RANKS,
 
 # Verdicts whose lineage is compared with the model
 _COMPARABLE_VERDICTS = ("agree", "partial", "corrected")
+
+# Values of 'include': what counts in accuracy and precision besides certain determinations of unflagged tracks
+INCLUDE_UNCERTAIN = "uncertain"
+INCLUDE_LOW_QUALITY = "low_quality"
+INCLUDE_DIFFERENT_TAXA = "different_taxa"
+INCLUDE_OPTIONS = (INCLUDE_UNCERTAIN, INCLUDE_LOW_QUALITY, INCLUDE_DIFFERENT_TAXA)
+INCLUDE_DEFAULT = (INCLUDE_UNCERTAIN,)
 
 # Decimals of the exported fractions, kappa values and intervals (times are rounded to 0.1 s already)
 _EXPORT_DECIMALS = 4
@@ -118,20 +126,25 @@ STATS_COLUMN_DESCRIPTIONS = {
     "n_validated": "Tracks with a verdict",
     "n_tracks": "Validated tracks",
     "n_comparable": "Validated tracks that the model and the validator both named at this rank (no false positives, "
-                    "no agg. at this rank; not-assessable and uncertain tracks as set in the export settings)",
+                    "no agg. at this rank; uncertain determinations and tracks with low image quality or different "
+                    "taxa as set by the 'Include' selection)",
     "n_agree": "Comparable tracks where the validator confirmed the model's taxon",
-    "n_human_determinate": "Validated tracks the validator named at this rank (an agg. names no species); below the "
-                           "rank of the run the only count, showing how often the validator could go deeper than "
-                           "the model",
+    "n_human_determinate": "Validated tracks the validator named at this rank (an agg. names no species; tracks with "
+                           "low image quality or different taxa as set by the 'Include' selection); below the rank "
+                           "of the run the only count, showing how often the validator could go deeper than the "
+                           "model",
     "n_correct": "Tracks where the validator confirmed the model's taxon",
     "n_wrong": "Tracks the validator determined as another taxon",
     "n_individuals": "Individuals among the n_correct + n_wrong tracks (linked tracks count once): with few, the "
                      "precision rests on fewer independent observations than its interval assumes",
     "n_indet_at_rank": "Tracks the validator determined only down to a higher rank",
     "n_false_positive": "Tracks the validator marked as not an arthropod (false positive)",
-    "n_no_taxon": "Tracks without any determination (verdict: not determinable or not assessable)",
-    "n_not_assessable": "Tracks with low image quality or different taxa (in the crops or along the track); in the "
-                        "other counts only if the export settings include them",
+    "n_no_taxon": "Tracks without any determination (verdict: not determinable, or not assessable if the 'Include' "
+                  "selection includes all its flags)",
+    "n_low_quality": "Tracks flagged as low image quality; in the other counts only if the 'Include' selection "
+                     "includes all their flags",
+    "n_different_taxa": "Tracks flagged as showing different taxa (in the crops or along the track); in the other "
+                        "counts only if the 'Include' selection includes all their flags",
     "n_human": "Tracks the validator determined as this taxon (recall denominator)",
     "n_shared": "Tracks both sessions determined independently: their own determinations, not taken over from "
                 "each other by pre-filling (at a rank: both named a taxon there)",
@@ -177,8 +190,8 @@ STATS_TABLE_DESCRIPTIONS = {
                                        "differently ('morphospecies': same genus, different morphospecies)",
                                "n_tracks": "Validated tracks of the individual (also tracks added with it)"},
     "effort_by_taxon": {"n_validated": "Validated tracks with this model prediction and a recorded validation time"},
-    "per_taxon": {"n_validated": "Validated tracks with this model prediction (not-assessable ones only if the "
-                                 "export settings include them)"},
+    "per_taxon": {"n_validated": "Validated tracks with this model prediction (tracks with low image quality or "
+                                 "different taxa only if the 'Include' selection includes all their flags)"},
     "confusion_pairs": {"n_tracks": "Comparable tracks with this pair of predicted and determined taxon"},
     "other_sessions": {"n_agree": "Shared tracks both sessions determined the same way"},
 }
@@ -386,9 +399,7 @@ def verdict_table(frame: pl.DataFrame, by_stratum: bool = False) -> pl.DataFrame
     return pl.DataFrame(rows, schema=schema)
 
 
-def agreement_by_rank(
-    frame: pl.DataFrame, model_rank: str, include_not_assessable: bool = False, include_uncertain: bool = True
-) -> pl.DataFrame:
+def agreement_by_rank(frame: pl.DataFrame, model_rank: str, include: Collection[str] = INCLUDE_DEFAULT) -> pl.DataFrame:
     """Return the accuracy per rank down to 'model_rank'. Deeper ranks only count determinations.
 
     Returns:
@@ -396,7 +407,7 @@ def agreement_by_rank(
         accuracy_weighted_ci_low, accuracy_weighted_ci_high,] n_human_determinate'; the weighted columns
         for a stratified sample only.
     """
-    validated = _validated(frame, include_not_assessable)
+    validated = _validated(frame, include)
     all_validated = frame.filter(pl.col("validated"))
     rows = []
     comparable_ranks = ranks_up_to(model_rank)
@@ -406,11 +417,11 @@ def agreement_by_rank(
         aggregate = _lowest_rank_qualifier(ID_QUALIFIER_AGG, rank).fill_null(False)
         n_det = validated.filter(val_col.is_not_null() & (val_col != INDET_LABEL) & ~aggregate).height
         if rank in comparable_ranks:
-            df = _comparable(frame, rank, include_not_assessable, include_uncertain)
+            df = _comparable(frame, rank, include)
             n = df.height
             k = int(df["_correct"].sum()) if n else 0
             lo, hi = wilson_interval(k, n)
-            mask = _comparable_mask(rank, include_not_assessable, include_uncertain)
+            mask = _comparable_mask(rank, include)
             weighted, w_lo, w_hi = _weighted_ratio(all_validated, mask & _correct_expr(rank), mask)
             rows.append({
                 "rank": rank, "n_comparable": n, "n_agree": k,
@@ -438,8 +449,7 @@ def reliability_by_prob_bin(
     frame: pl.DataFrame,
     rank: str,
     edges: list[float],
-    include_not_assessable: bool = False,
-    include_uncertain: bool = True,
+    include: Collection[str] = INCLUDE_DEFAULT,
 ) -> pl.DataFrame:
     """Return the accuracy at 'rank' per bin of the weighted prediction probability.
 
@@ -452,7 +462,7 @@ def reliability_by_prob_bin(
     prob_bin = (pl.col("pred_prob_weighted").cast(pl.Float64, strict=False).fill_nan(None)
                 .bin_intervals(edges[1:-1], labels=labels).cast(pl.String))
     binned = frame.filter(pl.col("validated")).with_columns(prob_bin.alias("prob_bin"))
-    mask = _comparable_mask(rank, include_not_assessable, include_uncertain)
+    mask = _comparable_mask(rank, include)
     rows = []
     for label in labels:
         in_bin = mask & (pl.col("prob_bin") == label).fill_null(False)
@@ -471,9 +481,7 @@ def reliability_by_prob_bin(
     return _weighted_columns_if_stratified(pl.DataFrame(rows, schema=schema), frame)
 
 
-def per_taxon_table(
-    frame: pl.DataFrame, rank: str, include_not_assessable: bool = False, include_uncertain: bool = True
-) -> pl.DataFrame:
+def per_taxon_table(frame: pl.DataFrame, rank: str, include: Collection[str] = INCLUDE_DEFAULT) -> pl.DataFrame:
     """Return the outcome of the validated tracks per predicted taxon at 'rank'.
 
     Precision rates the classification: false positives are errors of the detection and are counted
@@ -482,15 +490,14 @@ def per_taxon_table(
 
     Returns:
         'taxon, n_validated, n_correct, n_wrong, n_individuals, n_indet_at_rank, n_false_positive, n_no_taxon,
-        n_not_assessable, n_human, precision, precision_ci_low, precision_ci_high' and 'recall, f1' or
+        n_low_quality, n_different_taxa, n_human, precision, precision_ci_low, precision_ci_high' and 'recall, f1' or
         'precision_weighted, precision_weighted_ci_low, precision_weighted_ci_high', largest first.
     """
     frame = _with_individual_ids(frame)
-    validated = _validated(frame, include_not_assessable)
+    validated = _validated(frame, include)
     pred_col, val_col = pl.col(f"pred_{rank}"), pl.col(f"val_{rank}")
-    not_assessable = frame.filter(pl.col("validated") & _not_assessable_expr())
     comparable_mask = pl.col("verdict").is_in(_COMPARABLE_VERDICTS)
-    if not include_uncertain:
+    if INCLUDE_UNCERTAIN not in include:
         comparable_mask = comparable_mask & ~_lowest_rank_qualifier(ID_QUALIFIER_INC, rank)
     # The species of an aggregate stays open, like an indet. rank
     determined = (val_col.is_not_null() & (val_col != INDET_LABEL)
@@ -509,8 +516,11 @@ def per_taxon_table(
             (pl.col("verdict").is_in(["indeterminate", "not_assessable"])).sum().alias("n_no_taxon"),
         )
     )
-    excluded = not_assessable.filter(pred_col.is_not_null()).group_by(pred_col.alias("taxon")).len().rename(
-        {"len": "n_not_assessable"}
+    # Every flagged track, also those 'include' leaves out of the other counts
+    flagged = (
+        frame.filter(pl.col("validated") & pred_col.is_not_null() & (_low_quality_expr() | _different_taxa_expr()))
+        .group_by(pred_col.alias("taxon"))
+        .agg(_low_quality_expr().sum().alias("n_low_quality"), _different_taxa_expr().sum().alias("n_different_taxa"))
     )
     human_totals = (
         validated.filter(comparable_mask & determined)
@@ -519,9 +529,9 @@ def per_taxon_table(
     count_cols = ["n_validated", "n_correct", "n_wrong", "n_individuals", "n_indet_at_rank", "n_false_positive",
                   "n_no_taxon"]
     table = (
-        # Full join keeps taxa whose tracks are all not assessable
-        stats.join(excluded, on="taxon", how="full", coalesce=True).join(human_totals, on="taxon", how="left")
-        .with_columns(pl.col(*count_cols, "n_not_assessable", "n_human").fill_null(0))
+        # Full join keeps taxa whose tracks are all left out
+        stats.join(flagged, on="taxon", how="full", coalesce=True).join(human_totals, on="taxon", how="left")
+        .with_columns(pl.col(*count_cols, "n_low_quality", "n_different_taxa", "n_human").fill_null(0))
         .with_columns((pl.col("n_correct") / (pl.col("n_correct") + pl.col("n_wrong"))).alias("precision"))
     )
     intervals = [wilson_interval(c, c + w) for c, w in zip(table["n_correct"], table["n_wrong"], strict=True)]
@@ -532,7 +542,7 @@ def per_taxon_table(
     if is_stratified(frame):
         # Recall is not estimable from a stratified sample. Precision: the ratio estimator of the
         # accuracy, per predicted taxon (every validated track of a stratum counts for N_h / n_h)
-        judged = _comparable_mask(rank, include_not_assessable, include_uncertain)
+        judged = _comparable_mask(rank, include)
         weighted = _weighted_ratios(frame.filter(pl.col("validated")), pred_col, judged & _correct_expr(rank), judged)
         table = table.join(weighted.rename({
             "_group": "taxon", "estimate": "precision_weighted", "ci_low": "precision_weighted_ci_low",
@@ -554,22 +564,20 @@ def per_taxon_table(
 def confusion_matrix(
     frame: pl.DataFrame,
     rank: str,
-    include_not_assessable: bool = False,
-    include_uncertain: bool = True,
+    include: Collection[str] = INCLUDE_DEFAULT,
 ) -> tuple[list[str], list[list[int]]]:
     """Return the model (rows) vs. validator (columns) confusion matrix at 'rank'.
 
     Args:
         frame: Session table.
         rank: Rank.
-        include_not_assessable: Include not-assessable tracks (low image quality, different taxa).
-        include_uncertain: Include 'inc.' determinations.
+        include: What counts besides certain determinations of unflagged tracks (INCLUDE_OPTIONS).
 
     Returns:
         '(labels, matrix)'; 'matrix[i][j]' = tracks predicted as 'labels[i]', validated as 'labels[j]',
         labels ordered by frequency.
     """
-    df = _comparable(frame, rank, include_not_assessable, include_uncertain)
+    df = _comparable(frame, rank, include)
     pairs = list(zip(df[f"pred_{rank}"].to_list(), df[f"val_{rank}"].to_list(), strict=True))
     counts = Counter(pairs)
     freq: Counter[str] = Counter()
@@ -584,11 +592,9 @@ def confusion_matrix(
     return labels, matrix
 
 
-def confusion_pairs(
-    frame: pl.DataFrame, rank: str, include_not_assessable: bool = False, include_uncertain: bool = True
-) -> pl.DataFrame:
+def confusion_pairs(frame: pl.DataFrame, rank: str, include: Collection[str] = INCLUDE_DEFAULT) -> pl.DataFrame:
     """Return every (model taxon, validator taxon) disagreement at 'rank' with its count, most frequent first."""
-    df = _comparable(frame, rank, include_not_assessable, include_uncertain).filter(~pl.col("_correct"))
+    df = _comparable(frame, rank, include).filter(~pl.col("_correct"))
     return (
         df.group_by(pl.col(f"pred_{rank}").alias("model_taxon"), pl.col(f"val_{rank}").alias("human_taxon"))
         .len().rename({"len": "n_tracks"})
@@ -820,9 +826,8 @@ def export_stats(
     out_dir: Path,
     model_rank: str,
     prob_edges: list[float],
-    include_not_assessable: bool = False,
+    include: Collection[str] = INCLUDE_DEFAULT,
     taxon_rank: str | None = None,
-    include_uncertain: bool = True,
     info: Mapping[str, Any] | None = None,
     other_sessions: pl.DataFrame | None = None,
     session_frame: pl.DataFrame | None = None,
@@ -838,9 +843,8 @@ def export_stats(
         out_dir: Output directory of the session's statistics (created if missing).
         model_rank: Deepest rank of the run.
         prob_edges: Probability bin edges of the reliability tables.
-        include_not_assessable: Include not-assessable tracks (low image quality, different taxa).
+        include: What counts besides certain determinations of unflagged tracks (INCLUDE_OPTIONS).
         taxon_rank: Rank of the effort table and the confusion matrix (default: family, else 'model_rank').
-        include_uncertain: Include 'inc.' determinations.
         info: Session details for 'summary.json' (e.g. validator, population, sampling settings).
         other_sessions: Output of compare_sessions(), written if not empty.
         session_frame: Session table with the tracks added with their individual, for the contradictions
@@ -856,19 +860,15 @@ def export_stats(
         "progress_by_stratum": progress_by_stratum(frame),
         "verdict_distribution": verdict_table(frame),
         "verdict_distribution_by_stratum": verdict_table(frame, by_stratum=True),
-        "agreement_by_rank": agreement_by_rank(frame, model_rank, include_not_assessable, include_uncertain),
+        "agreement_by_rank": agreement_by_rank(frame, model_rank, include),
         "linked_track_conflicts": linked_track_conflicts(session_frame if session_frame is not None else frame),
         f"effort_by_taxon_{taxon_rank}": effort_by_taxon(frame, taxon_rank),
     }
     for rank in ranks_up_to(model_rank):
-        tables[f"reliability_by_prob_bin_{rank}"] = reliability_by_prob_bin(
-            frame, rank, prob_edges, include_not_assessable, include_uncertain
-        )
-        tables[f"per_taxon_{rank}"] = per_taxon_table(frame, rank, include_not_assessable, include_uncertain)
-        tables[f"confusion_pairs_{rank}"] = confusion_pairs(
-            frame, rank, include_not_assessable=include_not_assessable, include_uncertain=include_uncertain
-        )
-    labels, matrix = confusion_matrix(frame, taxon_rank, include_not_assessable, include_uncertain)
+        tables[f"reliability_by_prob_bin_{rank}"] = reliability_by_prob_bin(frame, rank, prob_edges, include)
+        tables[f"per_taxon_{rank}"] = per_taxon_table(frame, rank, include)
+        tables[f"confusion_pairs_{rank}"] = confusion_pairs(frame, rank, include)
+    labels, matrix = confusion_matrix(frame, taxon_rank, include)
     matrix_name = f"confusion_matrix_{taxon_rank}"
     tables[matrix_name] = pl.DataFrame(
         {"model_taxon": labels, **{label: [row[j] for row in matrix] for j, label in enumerate(labels)}}
@@ -884,7 +884,7 @@ def export_stats(
     summary = {
         "exported_at": datetime.now().isoformat(timespec="seconds"),  # noqa: DTZ005
         "session": dict(info or {}),
-        "settings": {"include_not_assessable": include_not_assessable, "include_uncertain": include_uncertain,
+        "settings": {"include": [option for option in INCLUDE_OPTIONS if option in include],
                      "taxon_rank": taxon_rank, "prob_edges": list(prob_edges)},
         "figures": session_summary(frame, (info or {}).get("validator")),
         "columns": columns,
@@ -923,11 +923,24 @@ def _with_individual_ids(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.join(ids, on=TRACK_KEY_COLUMNS, how="left", maintain_order="left")
 
 
-def _not_assessable_expr() -> pl.Expr:
-    """Return the filter for not-assessable rows (low image quality, different taxa in the crops or the track)."""
-    return (pl.col("image_quality").fill_null("ok") == "low") | (
-        pl.col("multiple_individuals").fill_null("").is_in(MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE)
-    )
+def _low_quality_expr() -> pl.Expr:
+    """Return the filter for rows flagged as low image quality."""
+    return pl.col("image_quality").fill_null("ok") == "low"
+
+
+def _different_taxa_expr() -> pl.Expr:
+    """Return the filter for rows flagged as showing different taxa (in the crops or along the track)."""
+    return pl.col("multiple_individuals").fill_null("").is_in(DIFFERENT_TAXA_TYPES)
+
+
+def _excluded_expr(include: Collection[str]) -> pl.Expr:
+    """Return the filter for rows with a flag that 'include' leaves out (low image quality, different taxa)."""
+    excluded = pl.lit(False)
+    if INCLUDE_LOW_QUALITY not in include:
+        excluded = excluded | _low_quality_expr()
+    if INCLUDE_DIFFERENT_TAXA not in include:
+        excluded = excluded | _different_taxa_expr()
+    return excluded
 
 
 def _has_qualifier(which: str) -> pl.Expr:
@@ -949,21 +962,16 @@ def _determination(rank: str, suffix: str = "") -> pl.Expr:
     return pl.when(aggregate).then(name + f" {ID_QUALIFIER_AGG}").otherwise(name)
 
 
-def _validated(frame: pl.DataFrame, include_not_assessable: bool) -> pl.DataFrame:
-    """Return the validated rows, optionally without not-assessable tracks."""
-    df = frame.filter(pl.col("validated"))
-    if not include_not_assessable:
-        df = df.filter(~_not_assessable_expr())
-    return df
+def _validated(frame: pl.DataFrame, include: Collection[str]) -> pl.DataFrame:
+    """Return the validated rows without the flagged ones that 'include' leaves out."""
+    return frame.filter(pl.col("validated") & ~_excluded_expr(include))
 
 
-def _comparable_mask(rank: str, include_not_assessable: bool, include_uncertain: bool = True) -> pl.Expr:
+def _comparable_mask(rank: str, include: Collection[str]) -> pl.Expr:
     """Return the filter for validated rows where model and human both have a determinate taxon at 'rank'."""
-    mask = pl.col("verdict").is_in(_COMPARABLE_VERDICTS)
-    if not include_not_assessable:
-        mask = mask & ~_not_assessable_expr()
+    mask = pl.col("verdict").is_in(_COMPARABLE_VERDICTS) & ~_excluded_expr(include)
     # Qualifiers apply to the deepest determined rank only, the ranks above stay comparable
-    if not include_uncertain:
+    if INCLUDE_UNCERTAIN not in include:
         mask = mask & ~_lowest_rank_qualifier(ID_QUALIFIER_INC, rank)
     # An aggregate ('agg.') does not determine its deepest rank
     mask = mask & ~_lowest_rank_qualifier(ID_QUALIFIER_AGG, rank)
@@ -976,12 +984,10 @@ def _correct_expr(rank: str) -> pl.Expr:
     return (pl.col(f"val_{rank}") == pl.col(f"pred_{rank}")).fill_null(False)
 
 
-def _comparable(
-    frame: pl.DataFrame, rank: str, include_not_assessable: bool, include_uncertain: bool = True
-) -> pl.DataFrame:
+def _comparable(frame: pl.DataFrame, rank: str, include: Collection[str]) -> pl.DataFrame:
     """Return the comparable validated rows at 'rank' (see _comparable_mask()) with '_correct'."""
     return (
-        frame.filter(pl.col("validated") & _comparable_mask(rank, include_not_assessable, include_uncertain))
+        frame.filter(pl.col("validated") & _comparable_mask(rank, include))
         .with_columns(_correct_expr(rank).alias("_correct"))
     )
 

@@ -118,8 +118,8 @@ IMAGE_QUALITY_REASONS = ("blurry", "too_small", "partially_visible", "occluded",
 DIFFERENT_TAXA_IN_CROPS = "different_taxa_in_crops"
 DIFFERENT_TAXA_IN_TRACK = "different_taxa_in_track"
 MULTIPLE_INDIVIDUALS_TYPES = ("same_taxon_in_crops", DIFFERENT_TAXA_IN_CROPS, DIFFERENT_TAXA_IN_TRACK)
-# Types that leave the model no single target (several taxa in the crops or along the track): not assessable
-MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE = (DIFFERENT_TAXA_IN_CROPS, DIFFERENT_TAXA_IN_TRACK)
+# Types with different taxa, which leave the model no single target (in the crops or along the track)
+DIFFERENT_TAXA_TYPES = (DIFFERENT_TAXA_IN_CROPS, DIFFERENT_TAXA_IN_TRACK)
 
 # Identification qualifiers (open nomenclature): 'inc.' = uncertain determination, 'agg.' = species aggregate
 ID_QUALIFIER_INC = "inc."
@@ -295,9 +295,12 @@ class Verdict:
         return self.prefilled_from is not None and not self.prefill_edited
 
     @property
-    def not_assessable(self) -> bool:
-        """Whether the track has low image quality or shows different taxa (in the crops or along the track)."""
-        return self.image_quality == "low" or self.multiple_individuals in MULTIPLE_INDIVIDUALS_NOT_ASSESSABLE
+    def has_low_quality_or_different_taxa(self) -> bool:
+        """Whether the track has low image quality or shows different taxa (in the crops or along the track).
+
+        Without a determination, such a track is not assessable (see derive_verdict()).
+        """
+        return self.image_quality == "low" or self.multiple_individuals in DIFFERENT_TAXA_TYPES
 
     @property
     def has_pending_content(self) -> bool:
@@ -507,7 +510,7 @@ def derive_verdict(
     """Derive the verdict type, agreement rank and lowest determined rank of a track.
 
     Verdict types: 'false_positive' if flagged, 'not_assessable' / 'indeterminate' if nothing
-    is determined (with / without a not-assessable flag), 'corrected' if a rank down to
+    is determined (with / without a low-image-quality or different-taxa flag), 'corrected' if a rank down to
     'model_rank' contradicts the model, 'partial' if some are indet., else 'agree'. The species of an
     'agg.' determination counts as indet.: the aggregate may include the model's species.
 
@@ -527,7 +530,7 @@ def derive_verdict(
     determinate = verdict.determinate_ranks()
     lowest = determinate[-1] if determinate else None
     if lowest is None:
-        return ("not_assessable" if verdict.not_assessable else "indeterminate"), None, None
+        return ("not_assessable" if verdict.has_low_quality_or_different_taxa else "indeterminate"), None, None
 
     agree_rank: str | None = None
     contradicted = False
