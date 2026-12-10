@@ -850,8 +850,8 @@ def export_stats(
     """Write all statistics tables as CSV files and the export record 'summary.json' into 'out_dir'.
 
     The files of an earlier export are replaced. Fractions, kappa values and intervals are rounded to
-    four decimals. 'summary.json' records the session, the export settings, the key figures and the
-    meaning of every column of the written tables.
+    four decimals. 'summary.json' records the session, the settings used ('include', 'taxon_rank',
+    'prob_edges'), the key figures and the meaning of every column of the written tables.
 
     Args:
         frame: Session table.

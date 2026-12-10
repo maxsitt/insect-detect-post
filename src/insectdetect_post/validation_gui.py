@@ -1581,7 +1581,7 @@ class SetupPage(QWidget):
         try:
             session = ValidationSession.load(Path(csv_path))
         except (OSError, ValueError) as e:
-            QMessageBox.critical(self, "Load error", f"Could not load the session:\n\n{e}")
+            _show_load_failed(self, e)
             return
         if self.taxonomy is not None:
             for entry in session.meta["custom_taxa"]:
@@ -1636,7 +1636,7 @@ class SetupPage(QWidget):
         try:
             session = ValidationSession.load(Path(info["csv_path"]))
         except (OSError, ValueError) as e:
-            _show_export_failed(self, e)
+            _show_load_failed(self, e)
             return
         if _export_validated(self, session, self.run, self.taxonomy):
             self.sessions_hint.setText("Validated CSV of the session written.")
@@ -5540,7 +5540,9 @@ class ValidationPage(QWidget):
         self._update_progress()
         self._save_timer.start()
         notes = self._relink_notes(relinked)
-        if len(targets) > 1 or notes:
+        if not changed and targets != [self._current]:
+            self._show_message("Nothing to reset")
+        elif len(targets) > 1 or targets != [self._current] or notes:
             self._show_message((f"Reset {changed} tracks" if len(targets) > 1 else f"Reset ID {targets[0][2]}")
                                + (f" · relinked {notes}" if notes else ""),
                                12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
@@ -6744,7 +6746,7 @@ class StatsDialog(QDialog):
                                  info=info, other_sessions=self.session_comparison,
                                  session_frame=self.session_frame)
         except OSError as e:
-            QMessageBox.critical(self, "Export failed", str(e))
+            _show_export_failed(self, e, "the statistics")
             return
         QMessageBox.information(self, "Statistics exported",
                                 f"{len(paths) - 1} tables (CSV) and summary.json written to:\n{out_dir}")
@@ -7047,10 +7049,16 @@ def _export_validated(parent: QWidget, session: ValidationSession, run: Validati
     return True
 
 
-def _show_export_failed(parent: QWidget, error: Exception) -> None:
-    """Log and show why the validated CSV could not be written (call it while handling the error)."""
-    logger.exception("Writing the validated CSV failed")
-    QMessageBox.critical(parent, "Export failed", f"Could not write the validated CSV:\n\n{error}")
+def _show_export_failed(parent: QWidget, error: Exception, what: str = "the validated CSV") -> None:
+    """Log and show why an export ('what') could not be written (call it while handling the error)."""
+    logger.exception("Writing %s failed", what)
+    QMessageBox.critical(parent, "Export failed", f"Could not write {what}:\n\n{error}")
+
+
+def _show_load_failed(parent: QWidget, error: Exception) -> None:
+    """Log and show why a session file could not be loaded (call it while handling the error)."""
+    logger.exception("Loading the session failed")
+    QMessageBox.critical(parent, "Load error", f"Could not load the session:\n\n{error}")
 
 
 def _fmt_conflict_counts(counts: dict[str, int], n_several: int | None = None) -> str:
