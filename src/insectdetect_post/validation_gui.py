@@ -634,8 +634,7 @@ flags, the tags and <i>Reset</i>. What you type or pick in the determination fie
 changes the shown track: <i>Copy determination</i> below the qualifiers writes its taxon, sex and qualifiers to the
 other selected tracks, which keep their own flags, tags, notes and links. If a batch would change the determination
 of a track you already validated, it lists these tracks first: apply it to all or only to the others. Select tracks
-and press <b>L</b> to
-link them in time order as one individual. If tracks are more than
+and press <b>L</b> to link them in time order as one individual. If tracks are more than
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlap by more than {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s,
 you are asked whether to link all of them or only those within this window. Once they are one individual,
 <b>L</b> removes the selected tracks from their individuals.</li>
@@ -2591,6 +2590,7 @@ class VerdictPanel(QWidget):
         self._model: Lineage = dict.fromkeys(VALIDATION_RANKS)
         self._model_rank = "species"
         self._verdict = Verdict()
+        self._batch_counts = (0, 0)  # selected tracks, of them other than the shown one (set_batch_count())
         self._loading = False
         self._blind = False
         self._full_models: dict[str, QStringListModel] = {}
@@ -2931,8 +2931,17 @@ class VerdictPanel(QWidget):
             count: Selected tracks.
             copy_targets: Selected tracks other than the shown one (0 disables the button).
         """
-        self.apply_selection_btn.setEnabled(copy_targets > 0)
-        if copy_targets:
+        self._batch_counts = (count, copy_targets)
+        self._render_apply_selection()
+
+    def _render_apply_selection(self) -> None:
+        """Enable 'Copy determination' for the selection, not for a shown track marked as not an arthropod."""
+        count, copy_targets = self._batch_counts
+        false_positive = self._verdict.false_positive
+        self.apply_selection_btn.setEnabled(copy_targets > 0 and not false_positive)
+        if count > 1 and false_positive:
+            text = "Copy determination (shown track not an arthropod)"
+        elif copy_targets:
             text = f"Copy determination to {copy_targets} selected track{'s' if copy_targets > 1 else ''}"
         elif count > 1:
             text = "Copy determination (shown track not selected)"
@@ -3294,6 +3303,7 @@ class VerdictPanel(QWidget):
         self._loading = True
         verdict = self._verdict
         self.fp_btn.setChecked(verdict.false_positive)
+        self._render_apply_selection()
         low = verdict.image_quality == "low"
         self.quality_btn.setChecked(low)
         self.quality_reason.setEnabled(low)
@@ -3612,7 +3622,9 @@ class VerdictPanel(QWidget):
         determined = self._verdict.validated or bool(self._verdict.determinate_ranks())
         self.apply_linked_btn.setEnabled(bool(targets) and determined)
         self.apply_linked_btn.setText(_apply_linked_label(targets))
-        if not targets:
+        if self._verdict.false_positive:
+            tip = "Disabled · a track marked 'not an arthropod' cannot be linked"
+        elif not targets:
             # Grayed IDs in the member list: the individual has tracks, but none in the queue
             tip = "Disabled · no linked tracks in your queue" if others else "Disabled · no linked tracks"
         elif not determined:
@@ -5906,6 +5918,8 @@ class ValidationPage(QWidget):
         if not targets or self.session is None or shown_key is None:
             return
         current = self.verdict_panel.current_verdict()
+        if current.false_positive:
+            return
         if not current.validated and not current.determinate_ranks():
             QMessageBox.information(self, "Copy determination",
                                     "Determine the shown track first, then copy it to the selection.")
