@@ -32,6 +32,7 @@ Functions:
     normalize_morphospecies(), morphospecies_label(), morphospecies_name(), allowed_morphospecies(),
         apply_morphospecies_rule(): Morphospecies of a determination.
     derive_verdict(): Verdict type, agreement rank and lowest determined rank.
+    same_determination(): Whether two entries hold the same determination (unchanged author, nothing overwritten).
     verdict_columns(), verdict_frame(): Verdict columns of the session CSV.
     validated_frame(): Final CSV joined with the verdicts of a session table.
     session_files(): Files and directories of a session.
@@ -1312,7 +1313,7 @@ class ValidationSession:
         verdict.prefilled_from = source
         verdict.prefill_edited = source is not None and (
             previous is None or previous.prefill_edited or not _same_judgement(previous, verdict))
-        same = previous is not None and _same_determination(previous, verdict)
+        same = previous is not None and same_determination(previous, verdict)
         verdict.author = previous.author if same and previous is not None and previous.author else self.validator
 
     def _store(self, key: TrackKey, verdict: Verdict) -> None:
@@ -1701,9 +1702,13 @@ def _same_judgement(a: Verdict, b: Verdict) -> bool:
     return all(first[name] == second[name] for name in first if name not in _NO_JUDGEMENT_FIELDS)
 
 
-def _same_determination(a: Verdict, b: Verdict) -> bool:
+def same_determination(a: Verdict, b: Verdict) -> bool:
     """Return whether two entries hold the same determination: verdict given or not, false positive, the taxon
-    names and morphospecies ('indet.' as empty), sex and qualifier (a change makes the validator its author)."""
+    names and morphospecies ('indet.' as empty), sex and qualifier.
+
+    A change makes the validator the author of a pre-filled determination, and a batch action that would
+    change a validated entry asks first.
+    """
     def names(verdict: Verdict) -> dict[str, str | None]:
         return {rank: name for rank, name in verdict.val.items() if name not in (None, "", INDET_LABEL)}
 

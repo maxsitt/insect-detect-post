@@ -233,6 +233,7 @@ from insectdetect_post.validation_session import (
     normalize_tag,
     parse_links,
     qualifier_mark,
+    same_determination,
     same_validator,
     session_files,
     sort_tracks_chronologically,
@@ -470,11 +471,14 @@ _AUTO_ADVANCE_DELAY_MS = 120
 # Delay of the guidelines on a session's first start, so the page is shown first
 _GUIDELINES_DELAY_MS = 300
 
-# Batches larger than this ask for confirmation
+# Batches larger than this ask for confirmation (validated tracks a batch would change are listed whatever its size)
 _BATCH_CONFIRM_THRESHOLD = 25
 
-# Batch link: links outside the candidate window listed in the confirmation
-_BATCH_LINK_LISTED = 10
+# Batch confirmations: number of entries listed by name, the rest counted ('... and n more')
+_BATCH_CONFIRM_LISTED = 10
+
+# One-click batch actions that set a determination: changing the one of a validated track asks first
+_DETERMINING_BATCH_ACTIONS = frozenset({"agree_down_to", "apply_lineage", "indet", "false_positive"})
 
 # Help: block margins (QTextDocument supports only a CSS subset), guidelines and shortcuts
 _HELP_CSS = """
@@ -628,7 +632,9 @@ The buttons and their shortcuts then apply to each of them: <i>Agree</i> and the
 track&rsquo;s own prediction is confirmed), <i>Recent</i>, <i>Not an arthropod</i>, <i>Not determinable</i>, the
 flags, the tags and <i>Reset</i>. What you type or pick in the determination fields, sex, qualifiers and notes only
 changes the shown track: <i>Copy determination</i> below the qualifiers writes its taxon, sex and qualifiers to the
-other selected tracks, which keep their own flags, tags, notes and links. Select tracks and press <b>L</b> to
+other selected tracks, which keep their own flags, tags, notes and links. If a batch would change the determination
+of a track you already validated, it lists these tracks first: apply it to all or only to the others. Select tracks
+and press <b>L</b> to
 link them in time order as one individual. If tracks are more than
 {VALIDATION_SAME_INDIVIDUAL_WINDOW_S:g} s apart or overlap by more than {VALIDATION_SAME_INDIVIDUAL_OVERLAP_S:g} s,
 you are asked whether to link all of them or only those within this window. Once they are one individual,
@@ -5491,13 +5497,25 @@ class ValidationPage(QWidget):
             self._show_track(key)
 
     def _reset_current(self) -> None:
-        """Discard the verdict of the shown track, or of all selected tracks."""
+        """Discard the verdict of the shown track, or of all selected tracks.
+
+        With a selection, the validated tracks are listed in a confirmation first.
+        """
         if self.session is None or self._current is None:
             return
         keys = self._selected_keys()
         targets = keys if len(keys) > 1 and self._current in keys else [self._current]
-        if len(targets) > 1 and not self._confirm_batch(len(targets), "'Reset'"):
-            return
+        if len(targets) > 1:
+            validated = [(key, [self._determined_as(key)]) for key in targets
+                         if (entry := self.session.verdict(key)) is not None and entry.validated]
+            if validated:
+                targets = self._confirm_overwrites(targets, validated, "Reset", "selected track",
+                                                   "Discard the validation of {it} as well?",
+                                                   ("Reset all {n}", "Reset"))
+                if not targets:
+                    return
+            elif not self._confirm_batch(len(targets), "'Reset'"):
+                return
         changed = 0
         relinked: dict[TrackKey, list[str]] = {}
         for key in targets:
@@ -5615,16 +5633,27 @@ class ValidationPage(QWidget):
         return what, not payload["checked"]
 
     def _on_batch_action(self, action: str, payload: Any) -> None:
-        """Apply a one-click action of the verdict form to the other selected tracks."""
+        """Apply a one-click action of the verdict form to the other selected tracks.
+
+        Validated tracks whose determination it would change are listed in a confirmation first.
+        """
         relinked, self._shown_relinked = self._shown_relinked, {}  # the shown track was changed just before
         targets = self._batch_targets()
-        if not targets or self.session is None:
+        shown_key = self._current
+        if not targets or self.session is None or shown_key is None:
             return
         if action == "same_individual":
-            self._batch_link([*targets, self._current], bool(payload["checked"]))  # type: ignore[list-item]
+            self._batch_link([*targets, shown_key], bool(payload["checked"]))
             return
         what, remove = self._batch_action_text(action, payload)
-        if not self._confirm_batch(len(targets), what, others=True, remove=remove):
+        overwritten = (self._overwritten(targets, action, payload)
+                       if action in _DETERMINING_BATCH_ACTIONS and not remove else [])
+        if overwritten:
+            targets = self._confirm_overwrites(targets, overwritten, "Batch action", "selected track",
+                                               f"Apply {what} to {{it}} as well?", ("Apply to all {n}", "Apply"))
+            if not targets:
+                return
+        elif not self._confirm_batch(len(targets), what, others=True, remove=remove):
             return
         changed = 1  # the shown track
         for key in targets:
@@ -5739,11 +5768,11 @@ class ValidationPage(QWidget):
         if not outside:
             return pairs if self._confirm_batch(len(keys), "'Same individual'") else None
         lines = []
-        for later, earlier in outside[:_BATCH_LINK_LISTED]:
+        for later, earlier in outside[:_BATCH_CONFIRM_LISTED]:
             gap = run.link_gap(earlier, later)
             lines.append(f"ID {later[2]} → ID {earlier[2]}" + (f" ({_fmt_gap(gap)})" if gap is not None else ""))
-        if len(outside) > _BATCH_LINK_LISTED:
-            lines.append(f"... and {len(outside) - _BATCH_LINK_LISTED} more")
+        if len(outside) > _BATCH_CONFIRM_LISTED:
+            lines.append(f"... and {len(outside) - _BATCH_CONFIRM_LISTED} more")
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Icon.Question)
         msg.setWindowTitle("Same individual")
@@ -5868,16 +5897,28 @@ class ValidationPage(QWidget):
         return ", ".join(notes)
 
     def _apply_determination_to_selection(self) -> None:
-        """Copy the shown track's determination to the other selected tracks."""
+        """Copy the shown track's determination to the other selected tracks.
+
+        Validated tracks determined differently are listed in a confirmation first.
+        """
         targets = self._batch_targets()
-        if not targets or self.session is None:
+        shown_key = self._current
+        if not targets or self.session is None or shown_key is None:
             return
         current = self.verdict_panel.current_verdict()
         if not current.validated and not current.determinate_ranks():
             QMessageBox.information(self, "Copy determination",
                                     "Determine the shown track first, then copy it to the selection.")
             return
-        if not self._confirm_batch(len(targets), "'Copy determination'"):
+        overwritten = self._overwritten(targets, "apply_determination", current)
+        if overwritten:
+            shown = self._track_name(shown_key, len({key[:2] for key in [*targets, shown_key]}) > 1)
+            targets = self._confirm_overwrites(targets, overwritten, "Copy determination", "selected track",
+                                               f"Copy the determination of the shown track {shown} to {{it}} as well?",
+                                               ("Copy to all {n}", "Copy"))
+            if not targets:
+                return
+        elif not self._confirm_batch(len(targets), "'Copy determination'"):
             return
         confirmed = not current.validated
         changed, relinked = self._copy_determination(targets)
@@ -5919,13 +5960,10 @@ class ValidationPage(QWidget):
                 continue
             reasons = []
             if existing is not None and existing.validated:
-                if (existing.val, existing.qualifier, existing.sex, existing.false_positive) == (
-                        new.val, new.qualifier, new.sex, new.false_positive):
+                if same_determination(existing, new):
                     unchanged += 1
                     continue
-                status = self._status_of(key)
-                reasons.append(f"determined as {status.determination}" if status.determination
-                               else VERDICT_LABELS.get(status.verdict or "", "-").lower())
+                reasons.append(self._determined_as(key))
             if (existing is not None and not existing.false_positive
                     and existing.multiple_individuals == DIFFERENT_TAXA_IN_TRACK):
                 reasons.append(MULTIPLE_INDIVIDUALS_LABELS[DIFFERENT_TAXA_IN_TRACK].lower())
@@ -5937,7 +5975,10 @@ class ValidationPage(QWidget):
                                else "No linked track of your queue to copy it to")
             return
         if conflicts:
-            targets = self._confirm_linked_conflicts(self._current, targets, conflicts)
+            targets = self._confirm_overwrites(
+                targets, conflicts, "Copy determination", "linked track",
+                f"Copy the determination of the shown track ID {self._current[2]} to {{it}} as well?",
+                ("Copy to all {n}", "Copy"))
             if not targets:
                 return
         confirmed = not current.validated
@@ -5953,28 +5994,75 @@ class ValidationPage(QWidget):
                            + (f" · relinked {notes}" if notes else ""),
                            12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
 
-    def _confirm_linked_conflicts(self, shown: TrackKey, targets: list[TrackKey],
-                                  conflicts: list[tuple[TrackKey, list[str]]]) -> list[TrackKey]:
-        """Ask before the determination of 'shown' overwrites linked tracks ('conflicts': track, reasons).
+    def _overwritten(self, keys: list[TrackKey], action: str, payload: Any) -> list[tuple[TrackKey, list[str]]]:
+        """Return the validated tracks among 'keys' whose determination a batch action would change.
 
-        A conflict is a different determination or different taxa in track.
+        Only compares: the verdicts are written by the caller's loop, which builds each one from the track's entry
+        at that moment (a false positive relinks the other tracks while the loop runs).
+
+        Args:
+            keys: Tracks the action would write to.
+            action: Action of the verdict form (see VerdictPanel.batch_verdict()).
+            payload: Its payload.
+
+        Returns:
+            '(track, [how it is determined now])' per track whose taxon, sex, qualifiers or false positive change.
+        """
+        if self.session is None:
+            return []
+        overwritten = []
+        for key in keys:
+            existing = self.session.verdict(key)
+            if existing is None or not existing.validated:
+                continue
+            new = self.verdict_panel.batch_verdict(action, payload, self.session.model_lineage(key), existing)
+            if new is not None and not same_determination(existing, new):
+                overwritten.append((key, [self._determined_as(key)]))
+        return overwritten
+
+    def _determined_as(self, key: TrackKey) -> str:
+        """Return how a validated track is determined, as its list row shows it ('determined as ...')."""
+        status = self._status_of(key)
+        return (f"determined as {status.determination}" if status.determination
+                else VERDICT_LABELS.get(status.verdict or "", "-").lower())
+
+    def _track_name(self, key: TrackKey, with_session: bool) -> str:
+        """Return 'ID n', or 'D1 · S3 · ID n' as in the track list if tracks of several sessions are named."""
+        if not with_session or self.run is None:
+            return f"ID {key[2]}"
+        number = self.run.device_numbers.get(key[0])
+        return f"{f'D{number}' if number else key[0]} · S{key[1]} · ID {key[2]}"
+
+    def _confirm_overwrites(self, targets: list[TrackKey], conflicts: list[tuple[TrackKey, list[str]]], title: str,
+                            noun: str, question: str, buttons: tuple[str, str]) -> list[TrackKey]:
+        """Ask before a batch action overwrites or discards what is listed in 'conflicts' (track, reasons).
+
+        Args:
+            targets: All tracks the action would write to.
+            conflicts: The tracks to check first, each with its reasons (e.g. a different determination).
+            title: Window title.
+            noun: What the tracks are, e.g. 'linked track'.
+            question: The question after the list, with '{it}' for 'it' or 'them'.
+            buttons: Label of the button that writes to all targets, with '{n}' for their number, and its label
+                for a single target, e.g. ('Copy to all {n}', 'Copy').
 
         Returns:
             The tracks to write: all 'targets', only those without a conflict, or none (cancelled).
         """
-        lines = [f"ID {key[2]}: {', '.join(reasons)}" for key, reasons in conflicts[:_BATCH_LINK_LISTED]]
-        if len(conflicts) > _BATCH_LINK_LISTED:
-            lines.append(f"... and {len(conflicts) - _BATCH_LINK_LISTED} more")
+        with_session = len({key[:2] for key in [*targets, self._current] if key is not None}) > 1
+        lines = [f"{self._track_name(key, with_session)}: {', '.join(reasons)}"
+                 for key, reasons in conflicts[:_BATCH_CONFIRM_LISTED]]
+        if len(conflicts) > _BATCH_CONFIRM_LISTED:
+            lines.append(f"... and {len(conflicts) - _BATCH_CONFIRM_LISTED} more")
         conflicting = {key for key, _reasons in conflicts}
         others = [key for key in targets if key not in conflicting]
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Icon.Question)
-        msg.setWindowTitle("Copy determination")
-        msg.setText(f"Check {'this linked track' if len(conflicts) == 1 else 'these linked tracks'} first:\n\n"
+        msg.setWindowTitle(title)
+        msg.setText(f"Check {f'this {noun}' if len(conflicts) == 1 else f'these {noun}s'} first:\n\n"
                     + "\n".join(lines)
-                    + f"\n\nCopy the determination of the shown track ID {shown[2]} to "
-                    + ("it" if len(conflicts) == 1 else "them") + " as well?")
-        all_btn = msg.addButton(f"Copy to all {len(targets)}" if len(targets) > 1 else "Copy",
+                    + "\n\n" + question.format(it="it" if len(conflicts) == 1 else "them"))
+        all_btn = msg.addButton(buttons[0].format(n=len(targets)) if len(targets) > 1 else buttons[1],
                                 QMessageBox.ButtonRole.AcceptRole)
         others_btn = (msg.addButton(f"Only the other {len(others)}", QMessageBox.ButtonRole.ActionRole)
                       if others else None)
