@@ -1138,7 +1138,17 @@ class ConfigWidget(QWidget):
         self.config_select.setCurrentText(config_name)
         self.config_select.blockSignals(False)
 
-        update_config_selector(config_name)
+        try:
+            update_config_selector(config_name)
+        except OSError as e:  # e.g. locked by another program: the window still uses the config
+            logger.exception("Configuration '%s' could not be recorded in '%s'", config_name,
+                             CONFIG_SELECTOR_PATH.name)
+            QMessageBox.warning(
+                self, "Configuration Not Recorded",
+                f"'{config_name}' is used in this window, but could not be recorded in "
+                f"'{CONFIG_SELECTOR_PATH.name}', which sets the configuration used at the next start "
+                f"and by the CLI:\n\n{e}"
+            )
 
         self.config_active = config_name
         self._load_config(self.config_active, loaded_config=loaded_config)
