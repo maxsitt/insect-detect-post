@@ -892,8 +892,11 @@ class ConfigWidget(QWidget):
 
         # Reset last inspected path to ensure dataset inspection runs for the new config
         last_inspected, self._last_inspected_path = self._last_inspected_path, None
-        if not self._activate_config(config_name):
-            self._last_inspected_path = last_inspected  # the previous config stays
+        context = self.dataset_context
+        activated = self._activate_config(config_name)
+        if (not activated and context is not None and self.dataset_context is context
+                and self._last_inspected_path is None):
+            self._last_inspected_path = last_inspected
 
     def _load_config(self, config_name: str, loaded_config: AppConfig | None = None) -> bool:
         """Load configuration parameters from config file and apply them to the UI.
@@ -1190,6 +1193,7 @@ class ConfigWidget(QWidget):
             if self._dataset_inspector:
                 self._dataset_inspector.cancel()
             self._cleanup_inspection_thread(timeout_ms)
+            self._last_inspected_path = None
             self.progress_updated.emit(0)
             self.status_updated.emit("Inspection cancelled")
             self.inspection_active_changed.emit(False)
