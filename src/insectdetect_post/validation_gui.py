@@ -3905,6 +3905,13 @@ class ValidationPage(QWidget):
         self._message_timer = QTimer(self)
         self._message_timer.setSingleShot(True)
         self._shown_relinked: dict[TrackKey, list[str]] = {}  # see _relink_around(), for a following batch message
+        # Auto-advance after a one-click verdict (waits until the batch is written, cancellation keeps the shown track)
+        self._advance_timer = QTimer(self)
+        self._advance_timer.setSingleShot(True)
+        self._advance_timer.setInterval(_AUTO_ADVANCE_DELAY_MS)
+        self._advance_timer.timeout.connect(self._auto_advance)
+        self._batch_running = False
+        self._advance_after_batch = False
         self._syncing_list = False
         self._shown_at: float | None = None
         self._play_timer = QTimer(self)
@@ -5313,7 +5320,14 @@ class ValidationPage(QWidget):
     def _after_one_click(self) -> None:
         """Go to the next unvalidated track after a one-click verdict (auto-advance)."""
         if self.auto_advance_cb.isChecked():
-            QTimer.singleShot(_AUTO_ADVANCE_DELAY_MS, self.next_unvalidated)
+            self._advance_timer.start()
+
+    def _auto_advance(self) -> None:
+        """Show the next unvalidated track, or after the batch of the one-click verdict once it is written."""
+        if self._batch_running:
+            self._advance_after_batch = True
+        else:
+            self.next_unvalidated()
 
     def _on_verdict_changed(self, verdict: Verdict) -> None:
         """Store an edited verdict or pending entry. Refresh links, strip and progress."""
@@ -5629,18 +5643,38 @@ class ValidationPage(QWidget):
         return what, not payload["checked"]
 
     def _on_batch_action(self, action: str, payload: Any) -> None:
+        """Apply a one-click action to the other selected tracks, then auto-advance if it was due meanwhile.
+
+        A cancelled batch keeps the shown track (no auto-advance), which the action has changed already.
+        """
+        self._batch_running = True
+        try:
+            applied = self._apply_batch_action(action, payload)
+        finally:
+            self._batch_running = False
+        advance, self._advance_after_batch = self._advance_after_batch, False
+        if not applied:
+            self._advance_timer.stop()
+            self._show_message("Batch cancelled · only the shown track was changed")
+        elif advance:
+            self.next_unvalidated()
+
+    def _apply_batch_action(self, action: str, payload: Any) -> bool:
         """Apply a one-click action of the verdict form to the other selected tracks.
 
         Validated tracks whose determination it would change are listed in a confirmation first.
+
+        Returns:
+            False if the confirmation was cancelled.
         """
         relinked, self._shown_relinked = self._shown_relinked, {}  # the shown track was changed just before
         targets = self._batch_targets()
         shown_key = self._current
         if not targets or self.session is None or shown_key is None:
-            return
+            return True
         if action == "same_individual":
             self._batch_link([*targets, shown_key], bool(payload["checked"]))
-            return
+            return True
         what, remove = self._batch_action_text(action, payload)
         overwritten = (self._overwritten(targets, action, payload)
                        if action in _DETERMINING_BATCH_ACTIONS and not remove else [])
@@ -5648,9 +5682,9 @@ class ValidationPage(QWidget):
             targets = self._confirm_overwrites(targets, overwritten, "Batch action", "selected track",
                                                f"Apply {what} to {{it}} as well?", ("Apply to all {n}", "Apply"))
             if not targets:
-                return
+                return False
         elif not self._confirm_batch(len(targets), what, others=True, remove=remove):
-            return
+            return False
         changed = 1  # the shown track
         for key in targets:
             existing = self.session.verdict(key)
@@ -5674,8 +5708,10 @@ class ValidationPage(QWidget):
         self._update_progress()
         self._save_timer.start()
         notes = self._relink_notes(relinked)
-        self._show_message(f"Applied to {changed} tracks" + (f" · relinked {notes}" if notes else ""),
+        self._show_message(f"{'Removed from' if remove else 'Applied to'} {changed} tracks"
+                           + (f" · relinked {notes}" if notes else ""),
                            12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
+        return True
 
     def _toggle_link(self) -> None:
         """L on the shown track alone: remove it from its individual, else link the nearest earlier track."""
