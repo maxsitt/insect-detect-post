@@ -1607,7 +1607,7 @@ class SetupPage(QWidget):
         try:
             result = export_validated_sessions(self.run, paths, self.taxonomy, rule)
         except (OSError, ValueError) as e:
-            QMessageBox.critical(self, "Export failed", f"Could not write the validated CSV:\n\n{e}")
+            _show_export_failed(self, e)
             return
         counts = result.counts
         several = counts["n_validated_in_several_sessions"]
@@ -1635,17 +1635,11 @@ class SetupPage(QWidget):
             return
         try:
             session = ValidationSession.load(Path(info["csv_path"]))
-            out_path = session.export_validated(self.run, self.taxonomy)
         except (OSError, ValueError) as e:
-            QMessageBox.critical(self, "Export failed", f"Could not write the validated CSV:\n\n{e}")
+            _show_export_failed(self, e)
             return
-        validated, total = session.progress()
-        QMessageBox.information(
-            self, "Export written",
-            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} tracks are validated; "
-            "unvalidated tracks keep the model prediction (combined_source = model).",
-        )
-        self.sessions_hint.setText("Validated CSV of the session written.")
+        if _export_validated(self, session, self.run, self.taxonomy):
+            self.sessions_hint.setText("Validated CSV of the session written.")
 
     def _populate_sampling_options(self) -> None:
         """Fill the selection and subsample options for the loaded run."""
@@ -4495,17 +4489,7 @@ class ValidationPage(QWidget):
         if self.session is None or self.run is None:
             return
         self.save_now()
-        try:
-            out_path = self.session.export_validated(self.run, self.taxonomy)
-        except OSError as e:
-            QMessageBox.critical(self, "Export failed", str(e))
-            return
-        validated, total = self.session.progress()
-        QMessageBox.information(
-            self, "Export written",
-            f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} tracks are validated; "
-            "unvalidated tracks keep the model prediction (combined_source = model).",
-        )
+        _export_validated(self, self.session, self.run, self.taxonomy)
 
     def leave_session(self) -> None:
         """Save, close the session log and return to the setup page ('Back' button)."""
@@ -7004,6 +6988,33 @@ def _fmt_prefilled_from(stems: Sequence[str]) -> str:
     if not stems:
         return ""
     return _fmt_stem_time(stems[0]) + (f" +{len(stems) - 1} more" if len(stems) > 1 else "")
+
+
+def _export_validated(parent: QWidget, session: ValidationSession, run: ValidationRun,
+                      taxonomy: TaxonomyIndex | None) -> bool:
+    """Write the validated export of a session and report it (setup and validation page).
+
+    Returns:
+        Whether the CSV was written.
+    """
+    try:
+        out_path = session.export_validated(run, taxonomy)
+    except (OSError, ValueError) as e:
+        _show_export_failed(parent, e)
+        return False
+    validated, total = session.progress()
+    QMessageBox.information(
+        parent, "Export written",
+        f"Validated CSV written to:\n{out_path}\n\n{validated} of {total} tracks are validated; "
+        "unvalidated tracks keep the model prediction (combined_source = model).",
+    )
+    return True
+
+
+def _show_export_failed(parent: QWidget, error: Exception) -> None:
+    """Log and show why the validated CSV could not be written (call it while handling the error)."""
+    logger.exception("Writing the validated CSV failed")
+    QMessageBox.critical(parent, "Export failed", f"Could not write the validated CSV:\n\n{error}")
 
 
 def _fmt_conflict_counts(counts: dict[str, int], n_several: int | None = None) -> str:
