@@ -576,7 +576,7 @@ def load_config_selector() -> ConfigSelectorModel:
 
     Missing config files are created with their default values. If the selector file is
     unreadable or points to a config file that no longer exists, it falls back to the
-    default config file and is updated accordingly.
+    default config file and is updated accordingly (if it can be written).
 
     Returns:
         ConfigSelectorModel with the validated active config filename.
@@ -591,16 +591,25 @@ def load_config_selector() -> ConfigSelectorModel:
     except (OSError, yaml.YAMLError, ValidationError) as e:
         logger.warning("Could not read config selector file '%s' (%s). Falling back to '%s'.",
                        CONFIG_SELECTOR_PATH, e, config_default)
-        update_config_selector(config_default)
+        _record_fallback(config_default)
         return ConfigSelectorModel(config_active=config_default)
 
     if not (CONFIGS_PATH / selector.config_active).exists():
         logger.warning("Active config file '%s' not found in '%s'. Falling back to '%s'.",
                        selector.config_active, CONFIGS_PATH, config_default)
-        update_config_selector(config_default)
+        _record_fallback(config_default)
         return ConfigSelectorModel(config_active=config_default)
 
     return selector
+
+
+def _record_fallback(config_default: str) -> None:
+    """Record the fallback config in the config selector, if the file can be written (e.g. not locked)."""
+    try:
+        update_config_selector(config_default)
+    except OSError as e:
+        logger.warning("Could not update config selector file '%s' (%s). '%s' is used without being recorded.",
+                       CONFIG_SELECTOR_PATH, e, config_default)
 
 
 def load_config_yaml(config_path: Path, write_back: bool = True, strict: bool = False) -> AppConfig:

@@ -891,23 +891,28 @@ class ConfigWidget(QWidget):
                 return
 
         # Reset last inspected path to ensure dataset inspection runs for the new config
-        self._last_inspected_path = None
-        self._activate_config(config_name)
+        last_inspected, self._last_inspected_path = self._last_inspected_path, None
+        if not self._activate_config(config_name):
+            self._last_inspected_path = last_inspected  # the previous config stays
 
-    def _load_config(self, config_name: str, loaded_config: AppConfig | None = None) -> None:
-        """Load configuration parameters from config file and apply them to the UI."""
+    def _load_config(self, config_name: str, loaded_config: AppConfig | None = None) -> bool:
+        """Load configuration parameters from config file and apply them to the UI.
+
+        Returns:
+            False if the config file is missing or invalid (the UI keeps its values).
+        """
         if loaded_config is None:
             config_path = CONFIGS_PATH / config_name
             if not config_path.exists():
                 QMessageBox.warning(self, "Config Not Found", f"Config file '{config_name}' not found!")
-                return
+                return False
 
             try:
                 loaded_config = load_config_yaml(config_path)
             except Exception as e:
                 logger.exception("Configuration '%s' was not loaded", config_name)
                 QMessageBox.critical(self, "Invalid Configuration", f"The configuration was not loaded:\n\n{e}")
-                return
+                return False
 
         self._config = loaded_config
         self._config_updates = self._config.model_dump()
@@ -968,7 +973,7 @@ class ConfigWidget(QWidget):
         # Only start dataset inspection if path is different from last inspected source
         if source_dir and self._last_inspected_path != source_dir:
             self._start_dataset_inspection(source_dir)
-            return
+            return True
 
         if not source_dir and self.dataset_context is not None:
             logger.info("Clearing cached dataset context (no valid source path in loaded config)")
@@ -976,6 +981,7 @@ class ConfigWidget(QWidget):
 
         # Update UI state immediately if no source path or same path with existing context
         self._update_ui_state()
+        return True
 
     @Slot()
     def reset_to_defaults(self) -> None:
@@ -1128,15 +1134,25 @@ class ConfigWidget(QWidget):
 
             return self._save_to_file(config_new_path)
 
-    def _activate_config(self, config_name: str, loaded_config: AppConfig | None = None) -> None:
-        """Activate the specified config file and update config selector."""
+    def _activate_config(self, config_name: str, loaded_config: AppConfig | None = None) -> bool:
+        """Load the specified config file into the window and record it in the config selector.
+
+        A config that cannot be loaded (missing or invalid) is not activated: the window, the drop-down
+        and the config selector keep the previous one.
+
+        Returns:
+            Whether the config was activated.
+        """
+        loaded = self._load_config(config_name, loaded_config=loaded_config)
         self._configs = sorted([f.name for f in CONFIGS_PATH.glob("*.yaml")
                                if f.name != CONFIG_SELECTOR_PATH.name])
         self.config_select.blockSignals(True)
         self.config_select.clear()
         self.config_select.addItems(self._configs)
-        self.config_select.setCurrentText(config_name)
+        self.config_select.setCurrentText(config_name if loaded else self.config_active)
         self.config_select.blockSignals(False)
+        if not loaded:
+            return False
 
         try:
             update_config_selector(config_name)
@@ -1151,9 +1167,8 @@ class ConfigWidget(QWidget):
             )
 
         self.config_active = config_name
-        self._load_config(self.config_active, loaded_config=loaded_config)
-
         logger.info("Configuration '%s' activated", config_name)
+        return True
 
     @Slot(str)
     def _on_source_path_change(self, new_path: str) -> None:
