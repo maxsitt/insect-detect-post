@@ -4277,6 +4277,7 @@ class ValidationPage(QWidget):
 
     def load_session(self, run: ValidationRun, session: ValidationSession, taxonomy: TaxonomyIndex) -> None:
         """Open a session: log file, track list, sort options, zoom and the start track."""
+        self._advance_timer.stop()  # a pending auto-advance belongs to the previous session
         self.save_now()
         self._close_session_log()  # one log per open session
         self._session_log = open_log_file(session.log_path, mode="a")
@@ -4500,6 +4501,7 @@ class ValidationPage(QWidget):
 
     def leave_session(self) -> None:
         """Save, close the session log and return to the setup page ('Back' button)."""
+        self._advance_timer.stop()  # a pending auto-advance belongs to the session left
         self.save_now()
         self._close_session_log()
         self.back_requested.emit()
@@ -5543,7 +5545,8 @@ class ValidationPage(QWidget):
         if not changed and targets != [self._current]:
             self._show_message("Nothing to reset")
         elif len(targets) > 1 or targets != [self._current] or notes:
-            self._show_message((f"Reset {changed} tracks" if len(targets) > 1 else f"Reset ID {targets[0][2]}")
+            self._show_message((f"Reset {changed} track{'s' if changed != 1 else ''}" if len(targets) > 1
+                                else f"Reset ID {targets[0][2]}")
                                + (f" · relinked {notes}" if notes else ""),
                                12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
 
@@ -5649,15 +5652,20 @@ class ValidationPage(QWidget):
 
         A cancelled batch keeps the shown track (no auto-advance), which the action has changed already.
         """
+        shown_relinked = self._shown_relinked
         self._batch_running = True
+        applied = advance = False
         try:
             applied = self._apply_batch_action(action, payload)
         finally:
             self._batch_running = False
-        advance, self._advance_after_batch = self._advance_after_batch, False
+            advance, self._advance_after_batch = self._advance_after_batch, False
         if not applied:
             self._advance_timer.stop()
-            self._show_message("Batch cancelled · only the shown track was changed")
+            notes = self._relink_notes(shown_relinked)
+            self._show_message("Batch cancelled · only the shown track was changed"
+                               + (f" · relinked {notes}" if notes else ""),
+                               12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
         elif advance:
             self.next_unvalidated()
 
@@ -5710,7 +5718,7 @@ class ValidationPage(QWidget):
         self._update_progress()
         self._save_timer.start()
         notes = self._relink_notes(relinked)
-        self._show_message(f"{'Removed from' if remove else 'Applied to'} {changed} tracks"
+        self._show_message(f"{'Removed from' if remove else 'Applied to'} {changed} track{'s' if changed != 1 else ''}"
                            + (f" · relinked {notes}" if notes else ""),
                            12000 if notes else _MESSAGE_DURATION_MS_DEFAULT)
         return True
